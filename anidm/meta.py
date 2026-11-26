@@ -8,7 +8,7 @@ _by_title = None
 
 
 def _norm(s):
-    return re.sub(r"[^a-z0-9]", "", (s or "").lower())
+    return re.sub(r"[^a-z0-9?]", "", (s or "").lower())
 
 
 def _load():

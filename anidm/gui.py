@@ -158,7 +158,8 @@ class LibraryView(Gtk.Box):                                      # ← new class
                 count = len(list(folder.glob("Season */*.mp4")))
                 if count:
                     info = read_sidecar(folder)
-                    results.append((folder.name, folder, count, info))
+                    name = re.sub(r"\s*\[tmdbid-\d+\]$", "", folder.name)
+                    results.append((name, folder, count, info))
 
         return results
 
@@ -641,7 +642,7 @@ class AniDmApp(Adw.Application):
         provider = Gtk.CssProvider()
         provider.load_from_string(
             ".cover { border-radius: 12px; }"
-            ".ep-divider { background-color: alpha(currentColor, 0.4); }"
+            ".ep-divider { background-color: alpha(currentColor, 0.0); }"
         )
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(),

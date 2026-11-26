@@ -224,12 +224,16 @@ class AnimepaheBackend(Backend):
     @staticmethod
     def library_root(anime, dest_dir):
         m = meta.get_by_title(anime.title)
-        safe = _safe(anime.title)
         dest = Path(dest_dir)
         if (m.get("type") or "").lower() == "movie":
+            safe = _safe(anime.title)
             name = f"{safe} ({m['year']})" if m.get("year") else safe
             return dest / "Movies" / name
-        return dest / "Shows" / safe
+        tmdb = m.get("tmdb_id")
+        if tmdb:
+            base = _safe(m.get("base_title") or anime.title)
+            return dest / "Shows" / f"{base} [tmdbid-{tmdb}]"
+        return dest / "Shows" / _safe(anime.title)
 
     @staticmethod
     def library_path(anime, episode, dest_dir):
@@ -237,6 +241,11 @@ class AnimepaheBackend(Backend):
         root = AnimepaheBackend.library_root(anime, dest_dir)
         if (m.get("type") or "").lower() == "movie":
             return root / f"{root.name}.mp4"
-        season = _season_for(m.get("type"))
+        if m.get("tmdb_id") and m.get("season") is not None:
+            season = m["season"]
+            base = _safe(m.get("base_title") or anime.title)
+        else:
+            season = _season_for(m.get("type"))
+            base = _safe(anime.title)
         return (root / f"Season {season:02d}"
-                / f"{_safe(anime.title)} S{season:02d}{_ep_tag(episode.number)}.mp4")
+                / f"{base} S{season:02d}{_ep_tag(episode.number)}.mp4")
