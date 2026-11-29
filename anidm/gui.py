@@ -166,8 +166,6 @@ class LibraryView(Gtk.Box):                                      # ← new class
                     if info is None:
                         title = re.sub(r"\s*\(\d{4}\)$", "", folder.name)
                         info = info_from_meta(meta.get_by_title(title), title)
-                        if info is not None:
-                            write_sidecar(folder, info)
                     results.append((folder.name, folder, count, info))
 
         shows = LIBRARY_DIR / "Shows"
@@ -184,14 +182,12 @@ class LibraryView(Gtk.Box):                                      # ← new class
                     count = len(list(season.glob("*.mp4")))
                     if not count:
                         continue
-                    info = read_sidecar(season)
+                    info = read_sidecar(season) or read_sidecar(show)
                     if info is None:
                         num_m = re.search(r"(\d+)", season.name)
                         num = int(num_m.group(1)) if num_m else None
                         m = meta.get_by_tmdb_season(tmdb_id, num) or meta.get_by_title(base)
                         info = info_from_meta(m, base)
-                        if info is not None:
-                            write_sidecar(season, info)
                     fallback = f"{base} ({season.name})"
                     results.append((fallback, season, count, info))
 
