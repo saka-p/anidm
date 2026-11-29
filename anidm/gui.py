@@ -152,14 +152,19 @@ class LibraryView(Gtk.Box):                                      # ← new class
 
         shows = LIBRARY_DIR / "Shows"
         if shows.is_dir():
-            for folder in sorted(shows.iterdir()):
-                if not folder.is_dir():
+            for show in sorted(shows.iterdir()):
+                if not show.is_dir():
                     continue
-                count = len(list(folder.glob("Season */*.mp4")))
-                if count:
-                    info = read_sidecar(folder)
-                    name = re.sub(r"\s*\[tmdbid-\d+\]$", "", folder.name)
-                    results.append((name, folder, count, info))
+                base = re.sub(r"\s*\[tmdbid-\d+\]$", "", show.name)
+                for season in sorted(show.iterdir()):
+                    if not season.is_dir() or not season.name.startswith("Season "):
+                        continue
+                    count = len(list(season.glob("*.mp4")))
+                    if not count:
+                        continue
+                    info = read_sidecar(season)
+                    fallback = f"{base} ({season.name})"
+                    results.append((fallback, season, count, info))
 
         return results
 
@@ -960,9 +965,9 @@ class EpisodePage(Adw.NavigationPage):
         if not selected:
             self.window.toasts.add_toast(Adw.Toast(title="Select at least one episode."))
             return
-        root = self.window.backend.library_root(self.anime, LIBRARY_DIR)
-        root.mkdir(parents=True, exist_ok=True)
-        write_sidecar(root, self.info)
+        season_dir = self.window.backend.library_path(self.anime, selected[0], LIBRARY_DIR).parent
+        season_dir.mkdir(parents=True, exist_ok=True)
+        write_sidecar(season_dir, self.info)
         for ep in selected:
             self.window.manager.enqueue(self.anime, ep)
 
