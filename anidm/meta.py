@@ -32,3 +32,12 @@ def get(session):
 
 def get_by_title(title):
     return _load()[1].get(_norm(title)) or {}
+
+
+def get_by_tmdb_season(tmdb_id, season):
+    if not tmdb_id:
+        return {}
+    for entry in _load()[0].values():
+        if entry.get("tmdb_id") == tmdb_id and entry.get("season") == season:
+            return entry
+    return {}

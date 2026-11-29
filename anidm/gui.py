@@ -58,6 +58,21 @@ def read_sidecar(folder):
         return None
 
 
+def info_from_meta(m, title):
+    if not m:
+        return None
+    name = m.get("title") or title
+    return AnimeInfo(
+        anilist_id=m.get("anilist_id"),
+        title=name, romaji=name, english=name,
+        year=m.get("year"), season=None,
+        episodes=m.get("episodes"), score=m.get("score"),
+        genres=m.get("genres") or [],
+        cover_url=m.get("cover_url"), cover_url_large=m.get("cover_url"),
+        format=m.get("type"), description=m.get("synopsis"),
+    )
+
+
 def play_file(path):
     Gio.AppInfo.launch_default_for_uri(Path(path).as_uri(), None)
 
@@ -148,6 +163,11 @@ class LibraryView(Gtk.Box):                                      # ← new class
                 count = len(list(folder.glob("*.mp4")))
                 if count:
                     info = read_sidecar(folder)
+                    if info is None:
+                        title = re.sub(r"\s*\(\d{4}\)$", "", folder.name)
+                        info = info_from_meta(meta.get_by_title(title), title)
+                        if info is not None:
+                            write_sidecar(folder, info)
                     results.append((folder.name, folder, count, info))
 
         shows = LIBRARY_DIR / "Shows"
@@ -156,6 +176,8 @@ class LibraryView(Gtk.Box):                                      # ← new class
                 if not show.is_dir():
                     continue
                 base = re.sub(r"\s*\[tmdbid-\d+\]$", "", show.name)
+                tmdb_m = re.search(r"\[tmdbid-(\d+)\]", show.name)
+                tmdb_id = int(tmdb_m.group(1)) if tmdb_m else None
                 for season in sorted(show.iterdir()):
                     if not season.is_dir() or not season.name.startswith("Season "):
                         continue
@@ -163,6 +185,13 @@ class LibraryView(Gtk.Box):                                      # ← new class
                     if not count:
                         continue
                     info = read_sidecar(season)
+                    if info is None:
+                        num_m = re.search(r"(\d+)", season.name)
+                        num = int(num_m.group(1)) if num_m else None
+                        m = meta.get_by_tmdb_season(tmdb_id, num) or meta.get_by_title(base)
+                        info = info_from_meta(m, base)
+                        if info is not None:
+                            write_sidecar(season, info)
                     fallback = f"{base} ({season.name})"
                     results.append((fallback, season, count, info))
 
