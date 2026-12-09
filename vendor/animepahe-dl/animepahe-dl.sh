@@ -331,9 +331,10 @@ main() {
     sed -E 's/[^[:alnum:] ,\+\-\)\(]/_/g')"
 
   if [[ "$_ANIME_NAME" == "" ]]; then
-    print_warn "Anime name not found! Try again."
-    download_anime_list
-    exit 1
+    # animepahe rotates sessions, so the slug may be absent from anime.list.
+    # The name is only a temp download-folder label (anidm renames the file
+    # afterward), so fall back to the slug instead of aborting.
+    _ANIME_NAME="$_ANIME_SLUG"
   fi
 
   download_source
