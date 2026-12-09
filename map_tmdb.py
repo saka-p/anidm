@@ -1,16 +1,40 @@
-import json, collections, sys
+import json, collections, re, sys
 from pathlib import Path
 
 
-def assign_unique_seasons(meta):
-    """Make every entry's season unique within its TMDB group.
+_ROMAN = {"ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8}
 
-    TMDB/Fribb often map several animepahe seasons to the SAME season number
-    (data lag, cour splits) e.g. Frieren S1 and S2 are both TMDB season 1.
-    Left alone they collide into one Season folder. Here we keep TMDB's number
-    when it's free and bump a colliding entry to the next free season, ordered
-    by release year, so sequels separate but stay under one [tmdbid-X] folder.
-    Specials (season 0) are left at 0. Idempotent.
+
+def _title_season(title, base_title):
+    """(declared_season, is_continuation) from the title suffix after base_title.
+
+    declared_season: explicit number ('... Season 2', '2nd Season', '... III').
+    is_continuation: a bare cour marker ('... Part 2', '... Cour 2') with no
+    season number, meaning the same season as the previous entry.
+    """
+    suffix = title or ""
+    if base_title and suffix.lower().startswith(base_title.lower()):
+        suffix = suffix[len(base_title):]
+    s = suffix.lower()
+    m = re.search(r"season\s*(\d+)", s) or re.search(r"(\d+)(?:st|nd|rd|th)\s*season", s)
+    if m:
+        return int(m.group(1)), False
+    m = re.search(r"\b(ii|iii|iv|v|vi|vii|viii)\b", s)
+    if m:
+        return _ROMAN[m.group(1)], False
+    cont = bool(re.search(r"\b(?:part|cour)\s*(?:2|3|4|ii|iii|iv)\b", s)
+                or re.search(r"\b(?:2nd|second|final)\s+(?:cour|part|half)\b", s))
+    return None, cont
+
+
+def assign_unique_seasons(meta):
+    """Assign each entry's season within its TMDB group.
+
+    Prefer the number stated in the title, so a cour split ('Season 2 Part 2')
+    folds into the same season as its first cour and genuinely-new seasons keep
+    their real number. Numberless entries fall back to Fribb's TMDB season; a
+    bare 'Part 2' continuation inherits the previous entry's season; remaining
+    collisions among numberless entries are bumped. Specials stay 0.
     """
     groups = collections.defaultdict(list)
     for sess, v in meta.items():
@@ -21,16 +45,45 @@ def assign_unique_seasons(meta):
     for tv, sessions in groups.items():
         specials = [s for s in sessions if meta[s]["season"] == 0]
         mains = [s for s in sessions if meta[s]["season"] >= 1]
-        mains.sort(key=lambda s: (meta[s]["season"], meta[s].get("year") or 0, meta[s]["title"]))
+        mains.sort(key=lambda s: (meta[s].get("year") or 0, meta[s]["title"]))
         used = set()
+        prev = None
         for s in mains:
-            desired = meta[s]["season"]
-            if desired in used:
-                desired = max(used) + 1
-            used.add(desired)
-            meta[s]["season"] = desired
+            declared, cont = _title_season(meta[s].get("title"), meta[s].get("base_title"))
+            if declared is not None:
+                season = declared
+            elif cont and prev is not None:
+                season = prev
+            else:
+                season = meta[s]["season"]
+                if season in used:
+                    season = max(used) + 1
+            used.add(season)
+            meta[s]["season"] = season
+            prev = season
         for s in specials:
             meta[s]["season"] = 0
+
+
+def assign_ep_base(meta):
+    """Per-entry starting episode number within its (tmdb, season) group.
+
+    So a folded cour continues instead of restarting: Re:Zero S2 Part 1 starts
+    at 1 (no ep_base), Part 2 starts at 14 (ep_base=14 = 1 + Part 1's 13 eps).
+    Only stored when > 1; code defaults to 1.
+    """
+    groups = collections.defaultdict(list)
+    for sess, v in meta.items():
+        if v.get("tmdb_id") and v.get("season") and v["season"] >= 1:
+            groups[(v["tmdb_id"], v["season"])].append(sess)
+    for key, sessions in groups.items():
+        sessions.sort(key=lambda s: (meta[s].get("year") or 0, meta[s]["title"]))
+        cum = 0
+        for s in sessions:
+            meta[s].pop("ep_base", None)
+            if 1 + cum > 1:
+                meta[s]["ep_base"] = 1 + cum
+            cum += meta[s].get("episodes") or 0
 
 
 def main():
@@ -66,6 +119,7 @@ def main():
             meta[sess]["base_title"] = base
 
     assign_unique_seasons(meta)
+    assign_ep_base(meta)
 
     META.write_text(json.dumps(meta))
     print("tagged", sum(1 for v in meta.values() if v.get("tmdb_id")), "entries across", len(groups), "shows")

@@ -42,6 +42,7 @@ class AnimepaheBackend(Backend):
     def __init__(self):
         self._creds = None
         self._mint_lock = threading.Lock()
+        self._entry_min = {}
 
     def _ensure_clearance(self, force=False):
         if self._creds is not None and not force:
@@ -152,6 +153,14 @@ class AnimepaheBackend(Backend):
                 break
             page += 1
 
+        nums = []
+        for e in episodes:
+            try:
+                nums.append(int(e.number))
+            except (TypeError, ValueError):
+                pass
+        if nums:
+            self._entry_min[anime.title] = min(nums)
         return episodes
 
     def download(self, anime, episode, dest_dir, on_progress=None, on_proc=None):
@@ -221,8 +230,7 @@ class AnimepaheBackend(Backend):
         except Exception:
             pass
 
-    @staticmethod
-    def library_root(anime, dest_dir):
+    def library_root(self, anime, dest_dir):
         m = meta.get_by_title(anime.title)
         dest = Path(dest_dir)
         if (m.get("type") or "").lower() == "movie":
@@ -235,10 +243,25 @@ class AnimepaheBackend(Backend):
             return dest / "Shows" / f"{base} [tmdbid-{tmdb}]"
         return dest / "Shows" / _safe(anime.title)
 
-    @staticmethod
-    def library_path(anime, episode, dest_dir):
+    def _season_episode_number(self, anime, episode, m):
+        """Animepahe's (often absolute) episode number -> per-season number.
+
+        Anchored on the lowest episode number seen for this title, so it is
+        correct whether animepahe restarts each entry at 1 or counts absolutely,
+        and a folded cour continues via ep_base (Part 2 -> E14..).
+        """
+        try:
+            n = int(episode.number)
+        except (TypeError, ValueError):
+            return episode.number
+        base_min = self._entry_min.get(anime.title)
+        if base_min is None:
+            return episode.number
+        return n - base_min + (m.get("ep_base", 1) or 1)
+
+    def library_path(self, anime, episode, dest_dir):
         m = meta.get_by_title(anime.title)
-        root = AnimepaheBackend.library_root(anime, dest_dir)
+        root = self.library_root(anime, dest_dir)
         if (m.get("type") or "").lower() == "movie":
             return root / f"{root.name}.mp4"
         if m.get("tmdb_id") and m.get("season") is not None:
@@ -247,5 +270,6 @@ class AnimepaheBackend(Backend):
         else:
             season = _season_for(m.get("type"))
             base = _safe(anime.title)
+        num = self._season_episode_number(anime, episode, m)
         return (root / f"Season {season:02d}"
-                / f"{base} S{season:02d}{_ep_tag(episode.number)}.mp4")
+                / f"{base} S{season:02d}{_ep_tag(num)}.mp4")
