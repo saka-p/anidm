@@ -193,11 +193,11 @@ class AnimepaheBackend(Backend):
                         on_progress(percent, parts[1].strip(), parts[2].strip())
             elif line:
                 tail.append(line)
-                tail = tail[-8:]
+                tail = tail[-25:]
 
         proc.wait()
         if proc.returncode != 0:
-            detail = "\n".join(tail[-5:])
+            detail = "\n".join(tail)
             raise RuntimeError(
                 f"Download failed (exit {proc.returncode}) for episode "
                 f"{episode.number}:\n{detail}"

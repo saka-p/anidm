@@ -127,6 +127,10 @@ class DownloadManager:
                                       on_proc=self._set_current_proc)
             except Exception as e:
                 error = e
+                import sys, traceback
+                print("\n=== DOWNLOAD ERROR ===", file=sys.stderr)
+                traceback.print_exc()
+                print(str(e), file=sys.stderr)
 
             with self._cond:
                 self._current_proc = None

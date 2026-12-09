@@ -28,7 +28,7 @@ usage() {
 }
 
 set_var() {
-  _CURL="$(command -v curl-impersonate)" || command_not_found "curl-impersonate"
+  _CURL="$(dirname "$(realpath "$0")")/cf_curl.py"
   _JQ="$(command -v jq)" || command_not_found "jq"
   _FZF="$(command -v fzf)" || command_not_found "fzf"
   _YTDLP="$(command -v yt-dlp)" || command_not_found "yt-dlp"
