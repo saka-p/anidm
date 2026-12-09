@@ -8,7 +8,7 @@ from pathlib import Path
 from curl_cffi import requests
 
 from .base import Anime, Episode, Backend
-from ..clearance import fetch_clearance, refresh_config, load_clearance, save_clearance
+from ..clearance import fetch_clearance, refresh_config, load_clearance, save_clearance, write_config
 from .. import flaresolverr
 from .. import meta
 
@@ -164,7 +164,8 @@ class AnimepaheBackend(Backend):
         return episodes
 
     def download(self, anime, episode, dest_dir, on_progress=None, on_proc=None):
-        refresh_config(CONFIG_PATH)
+        cf, ua = self._ensure_clearance()
+        write_config(CONFIG_PATH, cf, ua)
         proc = subprocess.Popen(
             [str(SCRIPT), "-s", anime.slug, "-e", str(episode.number)],
             cwd=str(SCRIPT_DIR),

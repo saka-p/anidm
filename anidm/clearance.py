@@ -50,6 +50,10 @@ def refresh_config(config_path):
     return cf, ua
 
 
+def write_config(config_path, cf, ua):
+    Path(config_path).write_text(json.dumps({"cf": cf, "ua": ua}, indent=2) + "\n")
+
+
 
 CLEARANCE_CACHE = Path.home() / ".cache" / "ani-dm" / "clearance.json"
 CLEARANCE_MAX_AGE = 2 * 3600
