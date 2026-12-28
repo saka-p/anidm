@@ -21,7 +21,7 @@ Goal: Fix known bugs from the codebase audit and create clean seams before build
   - Handle non-integer episode numbers (e.g. `12.5`) safely in `_act_redownload` / `_act_delete` / `_act_play` instead of `int(...)`.
   - Fall back to URL MD5 hash in `_load_cover` and `_load_detail_cover` when `info.anilist_id` is `None`. (Good for DeepSeek)
 - [x] **0.4 Extract `anidm/library.py`:** Move `LIBRARY_DIR`, `library_root`, `library_path`, `_season_episode_number`, sidecar read/write, and `scan_library()` out of `animepahe.py` and `gui.py` into one module. Keeps the 3-function single source of truth while decoupling storage layout from `AnimepaheBackend`. (Lead)
-- [ ] **0.5 Split `anidm/gui.py` into `anidm/ui/`:** Separate `window.py`, `library_view.py`, `episode_page.py`, `picker_page.py`, `widgets.py` (`ProgressRing`, `SynopsisFading`). Keeps `python3 -m anidm.gui` working as entrypoint. (Lead + DeepSeek)
+- [x] **0.5 Split `anidm/gui.py` into `anidm/ui/`:** Separate `window.py`, `library_view.py`, `episode_page.py`, `picker_page.py`, `widgets.py` (`ProgressRing`, `SynopsisFading`). Keeps `python3 -m anidm.gui` working as entrypoint. (Lead + DeepSeek)
 - [ ] **0.6 Repo hygiene (ask user first):** Clean up or `.gitignore` untracked `vendor/animepahe-dl/anime.list` and temp download folders; archive or remove superseded migration scripts (`migrate_library.py`, `migrate_grouped.py`, `reseason_grouped.py`) and ad hoc root `test_*.py` scripts.
 
 ---
@@ -30,9 +30,9 @@ Goal: Fix known bugs from the codebase audit and create clean seams before build
 
 Goal: Track what the user watches in external media players (mpv, VLC, Celluloid, etc.) via MPRIS D-Bus and allow resuming / marking watched in `anidm`.
 
-- [ ] **1.1 Watch state store (`anidm/watch_state.py`):** JSON persistence under `~/.local/share/ani-dm/watch_state.json` keyed by normalized media path or `(show, season, ep)` with `position_sec`, `duration_sec`, `watched` (>= 90%), and `updated_at`. Unit tested offline. (Good for DeepSeek)
-- [ ] **1.2 MPRIS monitor (`anidm/mpris.py`):** Listen on session D-Bus (`org.mpris.MediaPlayer2.*`) for playback metadata (`xesam:url`), position, and status; map local files under the library dir back to watch state updates. (Lead)
-- [ ] **1.3 UI integration:** Show watched checkmarks / progress bars on `EpisodePage` rows and a "Continue Watching" or resume indicator on `LibraryView` tiles, plus manual "Mark watched / unwatched" in the episode menu. (Lead + DeepSeek)
+- [x] **1.1 Watch state store (`anidm/watch_state.py`):** JSON persistence under `~/.local/share/ani-dm/watch_state.json` keyed by normalized media path or `(show, season, ep)` with `position_sec`, `duration_sec`, `watched` (>= 90%), and `updated_at`. Unit tested offline. (Good for DeepSeek)
+- [x] **1.2 MPRIS monitor (`anidm/mpris.py`):** Listen on session D-Bus (`org.mpris.MediaPlayer2.*`) for playback metadata (`xesam:url`), position, and status; map local files under the library dir back to watch state updates. (Lead)
+- [x] **1.3 UI integration:** Show watched checkmarks / progress bars on `EpisodePage` rows and a "Continue Watching" or resume indicator on `LibraryView` tiles, plus manual "Mark watched / unwatched" in the episode menu. (Lead + DeepSeek)
 
 ---
 

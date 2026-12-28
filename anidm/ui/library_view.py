@@ -95,7 +95,20 @@ class LibraryView(Gtk.Box):
         title.set_valign(Gtk.Align.START)
 
         is_movie = path.parent.name == "Movies"
-        sub_text = "Movie" if is_movie else f"{count} episode{'s' if count != 1 else ''}"
+        watch_store = getattr(self.window, "watch_store", None)
+        watched_count = watch_store.watched_count_in(path) if watch_store else 0
+        if is_movie:
+            latest = watch_store.latest_in(path) if watch_store else None
+            if watched_count > 0:
+                sub_text = "Movie · Watched"
+            elif latest is not None and not latest.watched and latest.position_sec >= 5.0:
+                sub_text = "Movie · In progress"
+            else:
+                sub_text = "Movie"
+        elif watched_count > 0:
+            sub_text = f"{watched_count}/{count} watched"
+        else:
+            sub_text = f"{count} episode{'s' if count != 1 else ''}"
         sub = Gtk.Label(label=sub_text)
         sub.add_css_class("dim-label")
         sub.add_css_class("caption")

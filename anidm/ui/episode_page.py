@@ -17,7 +17,14 @@ from ..downloads import Status
 from ..library import LIBRARY_DIR, write_sidecar
 from ..synopsis_fading import SynopsisFading
 from .picker_page import PickerPage
-from .widgets import COVER_CACHE, norm_title, play_file, scale_crop, title_similarity
+from .widgets import (
+    COVER_CACHE,
+    format_timestamp,
+    norm_title,
+    play_file,
+    scale_crop,
+    title_similarity,
+)
 
 
 class EpisodePage(Adw.NavigationPage):
@@ -34,6 +41,12 @@ class EpisodePage(Adw.NavigationPage):
         dele = Gio.SimpleAction.new("delete", GLib.VariantType.new("s"))
         dele.connect("activate", self._act_delete)
         actions.add_action(dele)
+        mark_w = Gio.SimpleAction.new("mark_watched", GLib.VariantType.new("s"))
+        mark_w.connect("activate", self._act_mark_watched)
+        actions.add_action(mark_w)
+        mark_u = Gio.SimpleAction.new("mark_unwatched", GLib.VariantType.new("s"))
+        mark_u.connect("activate", self._act_mark_unwatched)
+        actions.add_action(mark_u)
         self.insert_action_group("ep", actions)
 
         self.download_btn = Gtk.Button(label="Download")
@@ -303,12 +316,15 @@ class EpisodePage(Adw.NavigationPage):
             row.add_suffix(menu_btn)
 
             row._episode = ep
+            row._base_subtitle = (
+                f"{ep.duration} · {ep.audio}" if (ep.duration or ep.audio) else ""
+            )
             row._check = check
             row._status = status
             row._status_spinner = spinner
             row._menu_btn = menu_btn
             row._play_btn = play_btn
-            row._menu_dl = False
+            row._menu_state = None
             self.listbox.append(row)
         self.list_spinner.set_visible(False)
         self.download_btn.set_sensitive(True)
@@ -335,21 +351,45 @@ class EpisodePage(Adw.NavigationPage):
         for ep in selected:
             self.window.manager.enqueue(self.anime, ep)
 
-    def _make_episode_menu(self, ep, downloaded):
+    def _make_episode_menu(self, ep, downloaded, watched=False):
         menu = Gio.Menu()
+        if downloaded:
+            if watched:
+                menu.append("Mark unwatched", f"ep.mark_unwatched::{ep.number}")
+            else:
+                menu.append("Mark watched", f"ep.mark_watched::{ep.number}")
         menu.append("Redownload", f"ep.redownload::{ep.number}")
         if downloaded:
             menu.append("Delete", f"ep.delete::{ep.number}")
         return Gtk.PopoverMenu.new_from_model(menu)
 
+    def _play_episode(self, ep):
+        path = self.window.backend.library_path(self.anime, ep, LIBRARY_DIR)
+        start_sec = self.window.watch_store.resume_position(path)
+        play_file(path, start_sec=start_sec)
+
     def _act_play(self, _action, param):
         number = param.get_string()
         ep = self._episode_by_number(number)
         if ep is not None:
-            play_file(self.window.backend.library_path(self.anime, ep, LIBRARY_DIR))
+            self._play_episode(ep)
 
     def _on_row_play(self, _btn, ep):
-        play_file(self.window.backend.library_path(self.anime, ep, LIBRARY_DIR))
+        self._play_episode(ep)
+
+    def _act_mark_watched(self, _action, param):
+        ep = self._episode_by_number(param.get_string())
+        if ep is not None:
+            path = self.window.backend.library_path(self.anime, ep, LIBRARY_DIR)
+            self.window.watch_store.set_watched(path, True)
+            self.refresh_download_states()
+
+    def _act_mark_unwatched(self, _action, param):
+        ep = self._episode_by_number(param.get_string())
+        if ep is not None:
+            path = self.window.backend.library_path(self.anime, ep, LIBRARY_DIR)
+            self.window.watch_store.set_watched(path, False)
+            self.refresh_download_states()
 
     def _act_redownload(self, _action, param):
         number = param.get_string()
@@ -459,30 +499,52 @@ class EpisodePage(Adw.NavigationPage):
         if getattr(self, "anime", None) is None:
             return
         downloaded = self._downloaded_numbers()
+        watch_store = getattr(self.window, "watch_store", None)
         for row in self._rows():
             ep = row._episode
             st = self.window.manager.status_for(self.anime, ep)
+            is_dl = ep.number in downloaded
+            watched = False
+            resume_sec = 0.0
+            if is_dl and watch_store is not None:
+                ep_path = self.window.backend.library_path(self.anime, ep, LIBRARY_DIR)
+                watched = watch_store.is_watched(ep_path)
+                resume_sec = watch_store.resume_position(ep_path)
+
             if st == Status.DOWNLOADING:
                 row._status.set_visible_child_name("busy")
                 row._status_spinner.start()
             elif st == Status.QUEUED:
                 row._status.set_visible_child_name("queued")
                 row._status_spinner.stop()
-            elif ep.number in downloaded:
+            elif is_dl:
                 row._status.set_visible_child_name("done")
                 row._status_spinner.stop()
             else:
                 row._status.set_visible_child_name("select")
                 row._status_spinner.stop()
+
+            base_sub = getattr(row, "_base_subtitle", "")
+            sub_parts = [base_sub] if base_sub else []
+            if is_dl and watched:
+                sub_parts.append("Watched")
+            elif is_dl and resume_sec >= 5.0:
+                sub_parts.append(f"Resume {format_timestamp(resume_sec)}")
+            row.set_subtitle(" · ".join(sub_parts))
+
             row._menu_btn.set_visible(
-                st in (Status.DOWNLOADING, Status.QUEUED)
-                or ep.number in downloaded
+                st in (Status.DOWNLOADING, Status.QUEUED) or is_dl
             )
-            row._play_btn.set_visible(ep.number in downloaded)
-            is_dl = ep.number in downloaded
-            if getattr(row, "_menu_dl", None) != is_dl:
-                row._menu_btn.set_popover(self._make_episode_menu(ep, is_dl))
-                row._menu_dl = is_dl
+            row._play_btn.set_visible(is_dl)
+            if is_dl and resume_sec >= 5.0:
+                row._play_btn.set_tooltip_text(f"Resume from {format_timestamp(resume_sec)}")
+            else:
+                row._play_btn.set_tooltip_text("Play")
+
+            menu_state = (is_dl, watched)
+            if getattr(row, "_menu_state", None) != menu_state:
+                row._menu_btn.set_popover(self._make_episode_menu(ep, is_dl, watched))
+                row._menu_state = menu_state
 
     def _confirm_delete(self, ep):
         if self.window.skip_delete_confirm:

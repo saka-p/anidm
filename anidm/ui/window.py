@@ -18,6 +18,8 @@ from ..backends.base import Anime
 from ..downloads import DownloadManager
 from ..library import LIBRARY_DIR
 from ..metadata.anilist import AniListClient, AnimeInfo
+from ..mpris import MprisMonitor
+from ..watch_state import WatchStore
 from .episode_page import EpisodePage
 from .library_view import LibraryView
 from .widgets import COVER_CACHE, COVER_H, COVER_MARGIN, COVER_W, ProgressRing, scale_crop
@@ -46,6 +48,14 @@ class AniDmWindow(Adw.ApplicationWindow):
             LIBRARY_DIR,
             on_change=lambda: GLib.idle_add(self._refresh_downloads),
         )
+        self.watch_store = WatchStore()
+        self.mpris = MprisMonitor(
+            self.watch_store,
+            LIBRARY_DIR,
+            on_update=lambda _entry: GLib.idle_add(self._on_watch_updated),
+        )
+        self.mpris.start()
+        self.connect("close-request", self._on_close_request)
         self.skip_delete_confirm = False
 
         self.search_entry = Gtk.SearchEntry()
@@ -429,6 +439,18 @@ class AniDmWindow(Adw.ApplicationWindow):
                 )
             else:
                 self._dl_sub.set_label(job.speed or "Downloading…")
+
+    def _on_close_request(self, *_):
+        self.mpris.stop()
+        return False
+
+    def _on_watch_updated(self):
+        page = self.navview.get_visible_page()
+        if isinstance(page, EpisodePage):
+            page.refresh_download_states()
+        elif self.view_stack.get_visible_child_name() == "library":
+            self.library.refresh()
+        return False
 
     def _refresh_catalog_if_stale(self):
         if not catalog.is_stale():

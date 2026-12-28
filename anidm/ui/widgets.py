@@ -2,6 +2,7 @@
 
 import math
 import re
+import subprocess
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -42,8 +43,36 @@ def scale_crop(pixbuf, tw, th):
     return cropped
 
 
-def play_file(path):
-    Gio.AppInfo.launch_default_for_uri(Path(path).as_uri(), None)
+def format_timestamp(seconds):
+    total = max(0, int(seconds))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes}:{secs:02d}"
+
+
+def play_file(path, start_sec=0.0):
+    file_path = Path(path)
+    if start_sec and start_sec >= 5.0:
+        try:
+            app = Gio.AppInfo.get_default_for_type("video/mp4", False)
+            exe = Path(app.get_executable()).name if app and app.get_executable() else ""
+            if exe == "mpv":
+                subprocess.Popen(
+                    ["mpv", f"--start={int(start_sec)}", str(file_path)],
+                    start_new_session=True,
+                )
+                return
+            if exe == "vlc":
+                subprocess.Popen(
+                    ["vlc", f"--start-time={int(start_sec)}", str(file_path)],
+                    start_new_session=True,
+                )
+                return
+        except Exception:
+            pass
+    Gio.AppInfo.launch_default_for_uri(file_path.as_uri(), None)
 
 
 class ProgressRing(Gtk.DrawingArea):
