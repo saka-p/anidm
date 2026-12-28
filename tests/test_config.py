@@ -7,6 +7,7 @@ from unittest import mock
 from anidm.config import (
     DEFAULT_CONFIG_PATH,
     VALID_AUDIO,
+    VALID_BACKENDS,
     VALID_LAYOUTS,
     VALID_PLAYER_MODES,
     AppConfig,
@@ -24,6 +25,7 @@ class TestConfigConstants(unittest.TestCase):
         self.assertEqual(VALID_LAYOUTS, ("jellyfin", "flat"))
         self.assertEqual(VALID_AUDIO, ("jpn", "eng"))
         self.assertEqual(VALID_PLAYER_MODES, ("default", "custom"))
+        self.assertEqual(VALID_BACKENDS, ("animepahe", "ani-cli"))
 
 
 class TestAppConfig(unittest.TestCase):
@@ -37,6 +39,7 @@ class TestAppConfig(unittest.TestCase):
         self.assertEqual(cfg.player_mode, "default")
         self.assertEqual(cfg.player_command, "")
         self.assertTrue(cfg.confirm_delete)
+        self.assertEqual(cfg.backend, "animepahe")
 
     def test_library_path_obj_expands_tilde(self):
         cfg = AppConfig(library_dir="~/Videos/ani-dm")
@@ -65,10 +68,12 @@ class TestLoadSaveConfig(unittest.TestCase):
             player_mode="custom",
             player_command="mpv --fs",
             confirm_delete=False,
+            backend="ani-cli",
         )
         save_config(cfg, self.path)
         self.assertTrue(self.path.exists())
         self.assertEqual(load_config(self.path), cfg)
+        self.assertEqual(load_config(self.path).backend, "ani-cli")
 
     def test_roundtrip_valid_alternate_values(self):
         for layout in VALID_LAYOUTS:
@@ -104,6 +109,15 @@ class TestLoadSaveConfig(unittest.TestCase):
         self.assertEqual(cfg.player_mode, "default")
         self.assertEqual(cfg.player_command, "vlc")
         self.assertFalse(cfg.confirm_delete)
+
+    def test_invalid_backend_falls_back_to_default(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(
+            json.dumps({"backend": "bogus"}),
+            encoding="utf-8",
+        )
+        cfg = load_config(self.path)
+        self.assertEqual(cfg.backend, "animepahe")
 
     def test_invalid_types_fall_back_per_field(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -158,6 +172,7 @@ class TestLoadSaveConfig(unittest.TestCase):
             AppConfig(library_layout="nope"),
             AppConfig(audio_default="fra"),
             AppConfig(player_mode="dvd"),
+            AppConfig(backend="nope"),
         ]
         for cfg in bad_cfgs:
             with self.assertRaises(ValueError):

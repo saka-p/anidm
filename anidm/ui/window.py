@@ -13,6 +13,7 @@ from curl_cffi import requests
 from gi.repository import Adw, Gdk, GdkPixbuf, GLib, Gtk, Pango
 
 from .. import catalog, flaresolverr, meta
+from ..backends.anicli import AniCliBackend
 from ..backends.animepahe import AnimepaheBackend
 from ..backends.base import Anime
 from ..config import load_config, save_config
@@ -37,9 +38,14 @@ class AniDmWindow(Adw.ApplicationWindow):
 
         self.config = load_config()
         self.anilist = AniListClient()
-        self.backend = AnimepaheBackend()
-        self.backend.cleanup_temp()
-        threading.Thread(target=self.backend.warm_clearance, daemon=True).start()
+        self._backends = {
+            "animepahe": AnimepaheBackend(),
+            "ani-cli": AniCliBackend(),
+        }
+        self._warmed_backends = set()
+        for b in self._backends.values():
+            b.cleanup_temp()
+        self._warm_active_backend()
         threading.Thread(target=self._refresh_catalog_if_stale, daemon=True).start()
         self.cover_pool = ThreadPoolExecutor(max_workers=12)
         self._dl_toast = None
@@ -50,6 +56,7 @@ class AniDmWindow(Adw.ApplicationWindow):
             self.library_dir,
             on_change=lambda: GLib.idle_add(self._refresh_downloads),
             layout=self.library_layout,
+            audio=self.config.audio_default,
         )
         self.watch_store = WatchStore()
         self.mpris = MprisMonitor(
@@ -190,7 +197,8 @@ class AniDmWindow(Adw.ApplicationWindow):
             format=m.get("type"),
             description=m.get("synopsis"),
         )
-        self.navview.push(EpisodePage(self, info, anime=anime))
+        passed_anime = anime if self.backend.supports_catalog else None
+        self.navview.push(EpisodePage(self, info, anime=passed_anime))
         self._refresh_downloads()
 
     def _on_view_changed(self, *args):
@@ -449,6 +457,10 @@ class AniDmWindow(Adw.ApplicationWindow):
                 self._dl_sub.set_label(job.speed or "Downloading…")
 
     @property
+    def backend(self):
+        return self._backends.get(self.config.backend, self._backends["animepahe"])
+
+    @property
     def library_dir(self):
         return self.config.library_path_obj()
 
@@ -456,14 +468,31 @@ class AniDmWindow(Adw.ApplicationWindow):
     def library_layout(self):
         return self.config.library_layout
 
+    def _warm_active_backend(self):
+        b = self.backend
+        if b.name in self._warmed_backends:
+            return
+        self._warmed_backends.add(b.name)
+
+        def run():
+            if b.needs_flaresolverr:
+                flaresolverr.start()
+            b.warm_up()
+
+        threading.Thread(target=run, daemon=True).start()
+
     def update_config(self, **kwargs):
         for key, value in kwargs.items():
             if hasattr(self.config, key):
                 setattr(self.config, key, value)
         save_config(self.config)
+        self.manager.backend = self.backend
         self.manager.library_dir = self.library_dir
         self.manager.layout = self.library_layout
+        self.manager.audio = self.config.audio_default
         self.mpris.library_dir = self.library_dir
+        if "backend" in kwargs:
+            self._warm_active_backend()
         if "confirm_delete" in kwargs:
             self.skip_delete_confirm = not self.config.confirm_delete
         page = self.navview.get_visible_page()
@@ -488,7 +517,7 @@ class AniDmWindow(Adw.ApplicationWindow):
         return False
 
     def _refresh_catalog_if_stale(self):
-        if not catalog.is_stale():
+        if not self.backend.supports_catalog or not catalog.is_stale():
             return
         try:
             catalog.save(catalog.parse_index(self.backend.fetch_index()))
@@ -503,7 +532,8 @@ class AniDmApp(Adw.Application):
     def do_startup(self):
         Adw.Application.do_startup(self)
         self._load_css()
-        flaresolverr.start()
+        if load_config().backend == "animepahe":
+            flaresolverr.start()
 
     def _load_css(self):
         provider = Gtk.CssProvider()

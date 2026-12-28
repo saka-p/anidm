@@ -24,10 +24,17 @@ CONFIG_PATH = SCRIPT_DIR / "config.json"
 
 
 class AnimepaheBackend(Backend):
+    name = "animepahe"
+    needs_flaresolverr = True
+    supports_catalog = True
+
     def __init__(self):
+        super().__init__()
         self._creds = None
         self._mint_lock = threading.Lock()
-        self._entry_min = {}
+
+    def warm_up(self):
+        self.warm_clearance()
 
     def _ensure_clearance(self, force=False):
         if self._creds is not None and not force:
@@ -147,7 +154,16 @@ class AnimepaheBackend(Backend):
             self._entry_min[anime.title] = min(nums)
         return episodes
 
-    def download(self, anime, episode, dest_dir, on_progress=None, on_proc=None, layout="jellyfin"):
+    def download(
+        self,
+        anime,
+        episode,
+        dest_dir,
+        on_progress=None,
+        on_proc=None,
+        layout="jellyfin",
+        audio="jpn",
+    ):
         cf, ua = self._ensure_clearance()
         write_config(CONFIG_PATH, cf, ua)
         proc = subprocess.Popen(

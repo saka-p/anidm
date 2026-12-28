@@ -18,7 +18,7 @@ class PickerPage(Adw.NavigationPage):
         self.episode_page = episode_page
 
         self.entry = Gtk.SearchEntry()
-        self.entry.set_placeholder_text("Search animepahe directly…")
+        self.entry.set_placeholder_text(f"Search {window.backend.name} directly…")
         self.entry.set_text(info.english or info.romaji or "")
         self.entry.connect("activate", self._on_search)
 

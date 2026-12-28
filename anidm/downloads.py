@@ -25,10 +25,11 @@ class DownloadJob:
 
 
 class DownloadManager:
-    def __init__(self, backend, library_dir, on_change=None, layout="jellyfin"):
+    def __init__(self, backend, library_dir, on_change=None, layout="jellyfin", audio="jpn"):
         self.backend = backend
         self.library_dir = library_dir
         self.layout = layout
+        self.audio = audio
         self.on_change = on_change
         self._jobs = []
         self._lock = threading.Lock()
@@ -128,6 +129,8 @@ class DownloadManager:
                 }
                 if self.layout != "jellyfin":
                     kwargs["layout"] = self.layout
+                if self.audio != "jpn":
+                    kwargs["audio"] = self.audio
                 self.backend.download(
                     job.anime,
                     job.episode,

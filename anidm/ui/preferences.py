@@ -7,11 +7,12 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Adw, Gio, GLib, Gtk
 
-from ..config import VALID_AUDIO, VALID_LAYOUTS, VALID_PLAYER_MODES
+from ..config import VALID_AUDIO, VALID_BACKENDS, VALID_LAYOUTS, VALID_PLAYER_MODES
 
 LAYOUT_LABELS = ("Jellyfin (Shows / Movies)", "Flat (One folder per title)")
 AUDIO_LABELS = ("Japanese (Sub)", "English (Dub)")
 PLAYER_LABELS = ("System Default", "Custom Command")
+BACKEND_LABELS = ("Animepahe", "ani-cli (Fast, no FlareSolverr)")
 
 
 class PreferencesDialog(Adw.PreferencesDialog):
@@ -54,6 +55,18 @@ class PreferencesDialog(Adw.PreferencesDialog):
         page.add(lib_group)
 
         play_group = Adw.PreferencesGroup(title="Playback &amp; Downloads")
+
+        self.backend_row = Adw.ComboRow(
+            title="Download Source",
+            model=Gtk.StringList.new(list(BACKEND_LABELS)),
+        )
+        self.backend_row.set_selected(
+            VALID_BACKENDS.index(cfg.backend)
+            if cfg.backend in VALID_BACKENDS
+            else 0
+        )
+        self.backend_row.connect("notify::selected", self._on_backend_changed)
+        play_group.add(self.backend_row)
 
         self.audio_row = Adw.ComboRow(
             title="Preferred Audio",
@@ -117,6 +130,11 @@ class PreferencesDialog(Adw.PreferencesDialog):
         idx = row.get_selected()
         if 0 <= idx < len(VALID_LAYOUTS):
             self.window.update_config(library_layout=VALID_LAYOUTS[idx])
+
+    def _on_backend_changed(self, row, _pspec):
+        idx = row.get_selected()
+        if 0 <= idx < len(VALID_BACKENDS):
+            self.window.update_config(backend=VALID_BACKENDS[idx])
 
     def _on_audio_changed(self, row, _pspec):
         idx = row.get_selected()

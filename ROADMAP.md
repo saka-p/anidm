@@ -59,9 +59,9 @@ Goal: Navigate cleanly between seasons/sequels/prequels inside `EpisodePage`.
 
 Goal: Prove out the `Backend` ABC seam and add resilience when animepahe or FlareSolverr is down.
 
-- [ ] **4.1 Finalize `Backend` ABC contract (`anidm/backends/base.py`):** Align optional hooks (`warm_up`, `cleanup_temp`, `supports_catalog`) so `AniDmWindow` does not assume `AnimepaheBackend`. (Lead)
-- [ ] **4.2 Implement `AniCliBackend` (`anidm/backends/anicli.py`):** Search, episode list, and download via `ani-cli` / AllAnime, emitting progress compatible with `DownloadManager`. (Lead)
-- [ ] **4.3 Source selector in Settings & `PickerPage`:** Allow choosing active backend or toggling animepahe-only mode. (Good for DeepSeek)
+- [x] **4.1 Finalize `Backend` ABC contract (`anidm/backends/base.py`):** Align optional hooks (`warm_up`, `cleanup_temp`, `supports_catalog`, `needs_flaresolverr`) so `AniDmWindow` does not assume `AnimepaheBackend`. (Lead)
+- [x] **4.2 Implement `AniCliBackend` (`anidm/backends/anicli.py`):** Search, episode list, and download via `anidb.app` (ani-cli 5.x protocol) + `yt-dlp`, emitting progress compatible with `DownloadManager`, with zero FlareSolverr dependency. (Lead)
+- [x] **4.3 Source selector in Settings & `PickerPage`:** Allow choosing active backend (`animepahe` vs `ani-cli`) in Preferences and reflect the active backend in `EpisodePage` / `PickerPage`. (DeepSeek + Lead)
 
 ---
 

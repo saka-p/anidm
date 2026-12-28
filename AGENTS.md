@@ -17,8 +17,9 @@ Shared engineering guide for AI agents maintaining `anidm` (GTK4/libadwaita anim
 - `anidm/watch_state.py`: Thread-safe JSON store (`~/.local/share/ani-dm/watch_state.json`) tracking per-file playback position, duration, and watched state (>= 90%).
 - `anidm/mpris.py`: Background session D-Bus MPRIS2 monitor (`org.mpris.MediaPlayer2.*`) updating `WatchStore` for files inside the library directory.
 - `anidm/synopsis_fading.py`: Custom GTK widget for fading/expanding synopsis text.
-- `anidm/backends/base.py`: `Backend` ABC and `Anime` / `Episode` dataclasses (the swappable-source seam).
-- `anidm/backends/animepahe.py`: Animepahe search, episode listing, download invocation, and clearance reuse (delegates library paths to `anidm/library.py`).
+- `anidm/backends/base.py`: `Backend` ABC and `Anime` / `Episode` dataclasses (the swappable-source seam with `warm_up`, `cleanup_temp`, `needs_flaresolverr`, `supports_catalog`, and library path delegation).
+- `anidm/backends/animepahe.py`: Animepahe search, episode listing, download invocation, and clearance reuse.
+- `anidm/backends/anicli.py`: `AniCliBackend` using `anidb.app` (ani-cli 5.x protocol) over `curl_cffi` + `yt-dlp`; requires no FlareSolverr.
 - `anidm/downloads.py`: `DownloadManager` threaded worker queue, pause/resume/stop (SIGTERM process group), progress updates, error draining.
 - `anidm/catalog.py`: Local animepahe catalog cache (`~/.cache/ani-dm/catalog.json`, 24h TTL) for fast, cookie-free search.
 - `anidm/meta.py`: Indexes baked `anidm/data/metadata.json` by session slug and normalized title (`_norm` intentionally keeps `?`), plus `get_by_tmdb_season()`.

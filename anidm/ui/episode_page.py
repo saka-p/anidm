@@ -327,7 +327,7 @@ class EpisodePage(Adw.NavigationPage):
         try:
             anime = self._match_anime(self.info)
             if anime is None:
-                GLib.idle_add(self._on_error, "Not found on animepahe.")
+                GLib.idle_add(self._on_error, f"Not found on {self.window.backend.name}.")
                 return
             episodes = self.window.backend.list_episodes(anime)
         except Exception as e:
@@ -338,7 +338,7 @@ class EpisodePage(Adw.NavigationPage):
     def _on_loaded(self, anime, episodes):
         self._clear_list()
         self.anime = anime
-        self.match_label.set_text(f"animepahe match: {anime.title}")
+        self.match_label.set_text(f"{self.window.backend.name} match: {anime.title}")
 
         for ep in episodes:
             row = Adw.ActionRow()
