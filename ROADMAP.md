@@ -1,0 +1,73 @@
+# anidm Roadmap
+
+Living task list for AI-maintained development. Check off tasks as they land and keep new tasks small and testable.
+
+## Completed Foundations
+
+- End-to-end search (local catalog + animepahe API fallback), live session re-resolution, episode selection, and threaded download queue with pause/stop.
+- Cloudflare TLS fingerprint fix (`vendor/animepahe-dl/cf_curl.py`), slug fallback in `animepahe-dl.sh`, and cached `cf_clearance` reuse on downloads.
+- Jellyfin-compatible library layout (`Movies/` and `Shows/<base_title> [tmdbid-N]/Season 0X/<base_title> S0XE0Y.mp4`), title-based season folding, per-season episode numbering (`ep_base`), and `remigrate.py`.
+
+---
+
+## Phase 0: Stabilization & Refactor Prep
+
+Goal: Fix known bugs from the codebase audit and create clean seams before building major features.
+
+- [x] **0.1 Repo prep for AI maintenance:** Add `AGENTS.md`, `ROADMAP.md`, and offline `unittest` suite under `tests/`.
+- [x] **0.2 Fix `_ensure_clearance` lock scope (`anidm/backends/animepahe.py`):** Keep `load_clearance()` and `fetch_clearance()` inside `with self._mint_lock:` so concurrent callers do not double-mint FlareSolverr cookies. (Good for DeepSeek)
+- [x] **0.3 Fix small GUI bugs (`anidm/gui.py`):**
+  - Prune popped `EpisodePage` buttons from `self._queue_btns` to avoid leaking widget references.
+  - Handle non-integer episode numbers (e.g. `12.5`) safely in `_act_redownload` / `_act_delete` / `_act_play` instead of `int(...)`.
+  - Fall back to URL MD5 hash in `_load_cover` and `_load_detail_cover` when `info.anilist_id` is `None`. (Good for DeepSeek)
+- [ ] **0.4 Extract `anidm/library.py`:** Move `LIBRARY_DIR`, `library_root`, `library_path`, `_season_episode_number`, sidecar read/write, and `scan_library()` out of `animepahe.py` and `gui.py` into one module. Keeps the 3-function single source of truth while decoupling storage layout from `AnimepaheBackend`. (Lead)
+- [ ] **0.5 Split `anidm/gui.py` into `anidm/ui/`:** Separate `window.py`, `library_view.py`, `episode_page.py`, `picker_page.py`, `widgets.py` (`ProgressRing`, `SynopsisFading`). Keeps `python3 -m anidm.gui` working as entrypoint. (Lead + DeepSeek)
+- [ ] **0.6 Repo hygiene (ask user first):** Clean up or `.gitignore` untracked `vendor/animepahe-dl/anime.list` and temp download folders; archive or remove superseded migration scripts (`migrate_library.py`, `migrate_grouped.py`, `reseason_grouped.py`) and ad hoc root `test_*.py` scripts.
+
+---
+
+## Phase 1: Watched / Progress Tracking + Resume (MPRIS)
+
+Goal: Track what the user watches in external media players (mpv, VLC, Celluloid, etc.) via MPRIS D-Bus and allow resuming / marking watched in `anidm`.
+
+- [ ] **1.1 Watch state store (`anidm/watch_state.py`):** JSON persistence under `~/.local/share/ani-dm/watch_state.json` keyed by normalized media path or `(show, season, ep)` with `position_sec`, `duration_sec`, `watched` (>= 90%), and `updated_at`. Unit tested offline. (Good for DeepSeek)
+- [ ] **1.2 MPRIS monitor (`anidm/mpris.py`):** Listen on session D-Bus (`org.mpris.MediaPlayer2.*`) for playback metadata (`xesam:url`), position, and status; map local files under the library dir back to watch state updates. (Lead)
+- [ ] **1.3 UI integration:** Show watched checkmarks / progress bars on `EpisodePage` rows and a "Continue Watching" or resume indicator on `LibraryView` tiles, plus manual "Mark watched / unwatched" in the episode menu. (Lead + DeepSeek)
+
+---
+
+## Phase 2: Settings Page & Configuration
+
+Goal: Let the user configure library layout, paths, and playback/download defaults in-app.
+
+- [ ] **2.1 Config store (`anidm/config.py`):** Load/save `~/.config/ani-dm/config.json` with typed defaults: `library_dir`, `library_layout` (`jellyfin` | `flat`), `audio_default` (`jpn` | `eng`), `player_mode` (`default` | `custom`), `player_command`, `confirm_delete`. Unit tested offline. (Good for DeepSeek)
+- [ ] **2.2 Support `flat` layout in `anidm/library.py`:** Add flat layout path/scan support cleanly inside the single layout module. Decide with user whether switching layout migrates existing files or applies only to new downloads. (Lead)
+- [ ] **2.3 Adw.PreferencesDialog (`anidm/ui/preferences.py`):** Wire Settings button in header bar menu to `config.py` and refresh views/manager when settings change. (Good for DeepSeek)
+
+---
+
+## Phase 3: Season Connections (AniList Relations)
+
+Goal: Navigate cleanly between seasons/sequels/prequels inside `EpisodePage`.
+
+- [ ] **3.1 Relations fetch & cache (`anidm/metadata/anilist.py`):** Lazy GraphQL query for `relations` (`PREQUEL`, `SEQUEL`, `SIDE_STORY`, `PARENT`) on `EpisodePage` open, cached under `~/.cache/ani-dm/relations/`. (Good for DeepSeek)
+- [ ] **3.2 Season switcher UI in `EpisodePage`:** Show linked seasons/sequels for one-click navigation without returning to search. (Lead + DeepSeek)
+
+---
+
+## Phase 4: Second Backend (`ani-cli`) + Source Toggle
+
+Goal: Prove out the `Backend` ABC seam and add resilience when animepahe or FlareSolverr is down.
+
+- [ ] **4.1 Finalize `Backend` ABC contract (`anidm/backends/base.py`):** Align optional hooks (`warm_up`, `cleanup_temp`, `supports_catalog`) so `AniDmWindow` does not assume `AnimepaheBackend`. (Lead)
+- [ ] **4.2 Implement `AniCliBackend` (`anidm/backends/anicli.py`):** Search, episode list, and download via `ani-cli` / AllAnime, emitting progress compatible with `DownloadManager`. (Lead)
+- [ ] **4.3 Source selector in Settings & `PickerPage`:** Allow choosing active backend or toggling animepahe-only mode. (Good for DeepSeek)
+
+---
+
+## Phase 5: Browse & Discovery
+
+Goal: Move beyond search-only to browsing anime by genre, popularity, airing season, and trending lists.
+
+- [ ] **5.1 AniList browse queries:** Trending, popular, seasonal, and genre-filtered queries with pagination and local caching.
+- [ ] **5.2 Browse tab in `AniDmWindow`:** Filter chips/dropdowns + cover grid wired into existing `EpisodePage` flow (or evaluate a companion web UI if desired).

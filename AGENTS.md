@@ -1,0 +1,46 @@
+# AGENTS.md
+
+Shared engineering guide for AI agents maintaining `anidm` (GTK4/libadwaita anime browse-and-download manager for Linux).
+
+## Quick Commands
+
+- Run app: `python3 -m anidm.gui`
+- Run offline test suite: `python3 -m unittest discover -s tests -v`
+- Dry-run library migration (never run `--apply` without explicit user confirmation): `python3 remigrate.py`
+
+## Architecture Map
+
+- `anidm/gui.py`: GTK4/Adw UI (`AniDmApp`, `AniDmWindow`, `LibraryView`, `EpisodePage`, `PickerPage`, `ProgressRing`, sidecar helpers).
+- `anidm/synopsis_fading.py`: Custom GTK widget for fading/expanding synopsis text.
+- `anidm/backends/base.py`: `Backend` ABC and `Anime` / `Episode` dataclasses (the swappable-source seam).
+- `anidm/backends/animepahe.py`: Animepahe search, episode listing, download invocation, clearance reuse, and current `library_root` / `library_path` logic.
+- `anidm/downloads.py`: `DownloadManager` threaded worker queue, pause/resume/stop (SIGTERM process group), progress updates, error draining.
+- `anidm/catalog.py`: Local animepahe catalog cache (`~/.cache/ani-dm/catalog.json`, 24h TTL) for fast, cookie-free search.
+- `anidm/meta.py`: Indexes baked `anidm/data/metadata.json` by session slug and normalized title (`_norm` intentionally keeps `?`), plus `get_by_tmdb_season()`.
+- `anidm/metadata/anilist.py`: Live AniList GraphQL client and `AnimeInfo` dataclass.
+- `anidm/clearance.py`: FlareSolverr client (`localhost:8191/v1`) and 2h `cf_clearance` cache (`~/.cache/ani-dm/clearance.json`).
+- `anidm/flaresolverr.py`: Podman lifecycle for the `flaresolverr` container (`--network=host`).
+- `vendor/animepahe-dl/animepahe-dl.sh`: Patched KevCui downloader (uses `cf_curl.py`, slug fallback when missing from `anime.list`, emits `ANIDM <pct>|<speed>|<eta>` progress lines).
+- `vendor/animepahe-dl/cf_curl.py`: `curl_cffi`-backed curl shim (`impersonate="chrome"`).
+- `map_tmdb.py`: Bakes Fribb/TMDB grouping (`tmdb_id`, `season`, `base_title`, `ep_base`) into `anidm/data/metadata.json`.
+- `remigrate.py`: Current all-in-one library migration tool (supersedes `migrate_library.py`, `migrate_grouped.py`, `reseason_grouped.py`).
+
+## Non-Negotiable Invariants
+
+1. **Single source of truth for library layout:** Only `library_root()`, `library_path()`, and `LibraryView._scan()` (or a dedicated `anidm/library.py` once extracted) may construct or assume the `Movies/` and `Shows/<base_title> [tmdbid-<N>]/Season 0X/` layout. Do not scatter path logic elsewhere.
+2. **Swappable download source:** Keep source-specific behavior behind `Backend` (`anidm/backends/base.py`). Avoid coupling new GUI features directly to `AnimepaheBackend` internals.
+3. **Cloudflare fingerprint binding:** `cf_clearance` minted by FlareSolverr is bound to IP, User-Agent, and Chrome's TLS fingerprint. All requests to animepahe must impersonate Chrome (`curl_cffi` with `impersonate="chrome"`, `cf_curl.py`, `yt-dlp --impersonate chrome`).
+4. **Reuse cached clearance on download:** `download()` must reuse the cached `cf_clearance` via `_ensure_clearance()` + `write_config()`, never force-mint a fresh cookie per download (FlareSolverr has intermittent 500s).
+5. **Animepahe session rotation:** Cached slugs go stale. Always re-resolve a live anime session before listing episodes or downloading.
+6. **Read-only sidecar fallback:** `.anidm.json` sidecars are written at download time. Library scanning may fall back to `meta.get_by_tmdb_season()` / `meta.get_by_title()` for display, but must never write guessed sidecars to disk.
+7. **Title normalization:** `meta._norm()` intentionally preserves `?` so titles like "Kaguya-sama: Love is War" and "...War?" do not collide. Do not strip `?` there.
+8. **GTK thread safety:** Never touch GTK widgets from worker threads. Always marshal UI updates back to the main loop via `GLib.idle_add()`.
+
+## AI Maintenance Workflow & Guardrails
+
+- **Direct edits:** Edit files directly and run `python3 -m unittest discover -s tests -v` before finishing a task.
+- **No external dependencies without asking:** Stick to Python stdlib + existing deps (`PyGObject`/GTK4/Adw, `curl_cffi`, `pycryptodomex`, `yt-dlp`). Tests must run offline with stdlib `unittest` and no display server required.
+- **Ask before anything drastic:** Never run `remigrate.py --apply` on real user media, never modify `~/Videos/ani-dm`, never re-bake `anidm/data/metadata.json`, and never force-push without explicit user confirmation.
+- **Keep `ROADMAP.md` current:** When completing a task, check it off in `ROADMAP.md` and note any new follow-up items or gotchas discovered.
+- **Keep changes scoped:** Small, focused diffs make review and handoffs between models easy.
+- **Communication style:** Direct and concise. Avoid em dashes. Do not put `#` comments inside copy-paste terminal commands. Explain the "why" when introducing non-obvious GTK or backend patterns.

@@ -51,17 +51,16 @@ class AnimepaheBackend(Backend):
         with self._mint_lock:
             if self._creds is not None and not force:
                 return self._creds
-        if not force:
-            cached = load_clearance()
-            if cached:
-                self._creds = cached
-                return self._creds
+            if not force:
+                cached = load_clearance()
+                if cached:
+                    self._creds = cached
+                    return self._creds
 
-
-        cf, ua = fetch_clearance()
-        self._creds = (cf, ua)
-        save_clearance(cf, ua)
-        return self._creds
+            cf, ua = fetch_clearance()
+            self._creds = (cf, ua)
+            save_clearance(cf, ua)
+            return self._creds
 
     def warm_clearance(self):
         cached = load_clearance()

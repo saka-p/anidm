@@ -330,6 +330,7 @@ class AniDmWindow(Adw.ApplicationWindow):
 
         self.navview = Adw.NavigationView()
         self.navview.add(root_page)
+        self.navview.connect("popped", self._on_page_popped)
 
         self.toasts = Adw.ToastOverlay()
         self.toasts.set_child(self.navview)
@@ -363,6 +364,11 @@ class AniDmWindow(Adw.ApplicationWindow):
             else:
                 btn._spinner.stop()
                 btn._stack.set_visible_child_name("paused")
+
+    def _on_page_popped(self, _navview, page):
+        btn = getattr(page, "_queue_btn", None)
+        if btn is not None and btn in self._queue_btns:
+            self._queue_btns.remove(btn)
 
     def _on_queue_btn(self, _btn):
         self._dl_user_dismissed = False
@@ -481,7 +487,10 @@ class AniDmWindow(Adw.ApplicationWindow):
     def _load_cover(self, info, picture):
         if not info.cover_url:
             return
-        cache_file = COVER_CACHE / f"{info.anilist_id}.img"
+        if info.anilist_id is not None:
+            cache_file = COVER_CACHE / f"{info.anilist_id}.img"
+        else:
+            cache_file = COVER_CACHE / (hashlib.md5(info.cover_url.encode()).hexdigest() + ".img")
         try:
             if cache_file.exists():
                 data = cache_file.read_bytes()
@@ -710,7 +719,8 @@ class EpisodePage(Adw.NavigationPage):
         self.download_btn.connect("clicked", self._on_download)
 
         header = Adw.HeaderBar()
-        header.pack_start(self.window._make_queue_btn())
+        self._queue_btn = self.window._make_queue_btn()
+        header.pack_start(self._queue_btn)
         header.pack_end(self.download_btn)
 
         self.pick_btn = Gtk.Button(label="Wrong match?")
@@ -1004,7 +1014,7 @@ class EpisodePage(Adw.NavigationPage):
         return Gtk.PopoverMenu.new_from_model(menu)
 
     def _act_play(self, _action, param):
-        number = int(param.get_string())
+        number = param.get_string()
         ep = self._episode_by_number(number)
         if ep is not None:
             play_file(self.window.backend.library_path(self.anime, ep, LIBRARY_DIR))
@@ -1013,20 +1023,21 @@ class EpisodePage(Adw.NavigationPage):
         play_file(self.window.backend.library_path(self.anime, ep, LIBRARY_DIR))
 
     def _act_redownload(self, _action, param):
-        number = int(param.get_string())
+        number = param.get_string()
         ep = self._episode_by_number(number)
         if ep is not None:
             self.window.manager.enqueue(self.anime, ep)
 
     def _act_delete(self, _action, param):
-        number = int(param.get_string())
+        number = param.get_string()
         ep = self._episode_by_number(number)
         if ep is not None:
             self._confirm_delete(ep)
 
     def _episode_by_number(self, number):
+        number = str(number)
         for row in self._rows():
-            if row._episode.number == number:
+            if str(row._episode.number) == number:
                 return row._episode
         return None
 
@@ -1081,7 +1092,10 @@ class EpisodePage(Adw.NavigationPage):
         url = info.cover_url_large or info.cover_url
         if not url:
             return
-        cache_file = COVER_CACHE / f"{info.anilist_id}_lg.img"
+        if info.anilist_id is not None:
+            cache_file = COVER_CACHE / f"{info.anilist_id}_lg.img"
+        else:
+            cache_file = COVER_CACHE / (hashlib.md5(url.encode()).hexdigest() + "_lg.img")
         try:
             if cache_file.exists():
                 data = cache_file.read_bytes()
