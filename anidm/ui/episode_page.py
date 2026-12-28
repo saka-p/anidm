@@ -282,24 +282,28 @@ class EpisodePage(Adw.NavigationPage):
     def _match_anime(self, info):
         want_year = info.year
         want_season = (info.season or "").lower()
-        target_norms = [norm_title(t) for t in (info.english, info.romaji) if t]
+        target_norms = [norm_title(t) for t in (info.english, info.romaji, info.title) if t]
         best = None
         best_score = 0.0
 
         seen = {}
-        for title in (info.english, info.romaji):
-            if not title:
-                continue
+        queries = []
+        for title in (info.english, info.romaji, info.title):
+            if title and title not in queries:
+                queries.append(title)
+        for title in queries:
             try:
                 results = self.window.backend.search(title)
             except Exception:
                 continue
             for r in results:
                 seen[r.slug] = r
+                if info.anilist_id and getattr(r, "anilist_id", None) == info.anilist_id:
+                    return r
 
         for r in seen.values():
             title_score = max(
-                (title_similarity(t, r.title) for t in (info.english, info.romaji) if t),
+                (title_similarity(t, r.title) for t in queries),
                 default=0.0,
             )
 
@@ -320,6 +324,8 @@ class EpisodePage(Adw.NavigationPage):
                 best = r
 
         if best is not None and best_score >= 1.15:
+            return best
+        if best is not None and best.year is None and best.episodes is None and best_score >= 0.85:
             return best
         return None
 

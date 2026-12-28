@@ -2,10 +2,8 @@ import unittest
 
 from anidm.backends.anicli import (
     AniCliBackend,
-    anime_numeric_id,
-    extract_embed_url,
-    extract_m3u8_url,
-    parse_episodes_payload,
+    parse_episodes_html,
+    parse_media_sources,
     parse_search_html,
 )
 
@@ -13,44 +11,60 @@ from anidm.backends.anicli import (
 class TestAniCliBackend(unittest.TestCase):
     def test_parse_search_html(self):
         html_doc = (
-            '<div class="grid">'
-            '<a href="/anime/frieren-12345"><img alt="Frieren: Beyond Journey&#x27;s End"></a>'
-            '<a href="/anime/frieren-12345"><img alt="Frieren Duplicate"></a>'
-            '<a href="/anime/akira-99"><img alt="Akira"></a>'
-            '</div>'
+            'items:['
+            '{id:"abc123",external_ids:{mal:["52991"],anilist:["154587"]},'
+            'title:{english:"Frieren: Beyond Journey\\\'s End",romaji:"Sousou no Frieren"},'
+            'format:"TV",year:2023,episodes:28},'
+            '{id:"def456",external_ids:{anilist:["47"]},'
+            'title:{romaji:"Akira"},format:"MOVIE",year:1988,episodes:1}'
+            '],entityItems:[]'
         )
         results = parse_search_html(html_doc)
         self.assertEqual(len(results), 2)
-        self.assertEqual(results[0].slug, "frieren-12345")
+        self.assertEqual(results[0].slug, "abc123")
         self.assertEqual(results[0].title, "Frieren: Beyond Journey's End")
-        self.assertEqual(results[1].slug, "akira-99")
+        self.assertEqual(results[0].anilist_id, 154587)
+        self.assertEqual(results[0].year, 2023)
+        self.assertEqual(results[0].episodes, 28)
+        self.assertEqual(results[1].title, "Akira")
+        self.assertEqual(results[1].anilist_id, 47)
 
     def test_parse_search_cloudflare_error(self):
         with self.assertRaises(RuntimeError):
             parse_search_html("<title>Just a moment...</title>")
 
-    def test_anime_numeric_id_and_episodes(self):
-        self.assertEqual(anime_numeric_id("re-zero-s2-54321"), "54321")
-        eps = parse_episodes_payload([
-            {"id": 1001, "number": 1},
-            {"id": 1002, "number": 2},
-        ])
-        self.assertEqual(len(eps), 2)
-        self.assertEqual(eps[0].session, "1001")
-        self.assertEqual(eps[1].number, 2)
-
-    def test_extract_embed_and_m3u8(self):
-        langs = [
-            {"language": "jpn", "embed_url": "https:\\/\\/embed.example\\/sub"},
-            {"language": "eng", "embed_url": "https:\\/\\/embed.example\\/dub"},
-        ]
-        self.assertEqual(extract_embed_url(langs, audio="jpn"), "https://embed.example/sub")
-        self.assertEqual(extract_embed_url(langs, audio="eng"), "https://embed.example/dub")
-        self.assertEqual(
-            extract_m3u8_url("jwplayer().setup({ file: 'https://cdn.example/master.m3u8' });"),
-            "https://cdn.example/master.m3u8",
+    def test_parse_episodes_html(self):
+        page = (
+            'episodes:[{number:2,title:"B"},{number:1,title:"A"},'
+            '{number:12.5,title:"Recap"},{number:1,title:"dup"}]'
         )
-        self.assertEqual(AniCliBackend.needs_flaresolverr, False)
+        eps = parse_episodes_html(page)
+        self.assertEqual([e.number for e in eps], [1, 2, 12.5])
+
+    def test_parse_media_sources_sub_and_dub(self):
+        page = (
+            'tracks:['
+            '{track:"ssub",providers:[{provider:"sun",'
+            'subtitles:[{language:"en",file:"https://cdn.example/en.vtt"}],'
+            'servers:[{server:"s1",headers:{Referer:"https://ref.example/",Origin:"https://ref.example"},'
+            'streams:[{url:"https://cdn.example/sub.m3u8",format:"hls"}]}]}]},'
+            '{track:"dub",providers:[{provider:"sun",'
+            'servers:[{server:"s2",headers:{Referer:"https://ref.example/"},'
+            'streams:[{url:"https://cdn.example/dub.m3u8",format:"hls"}]}]}]}'
+            '],config:{}'
+        )
+        sub_sources = parse_media_sources(page, audio="jpn")
+        self.assertEqual(len(sub_sources), 1)
+        self.assertEqual(sub_sources[0]["url"], "https://cdn.example/sub.m3u8")
+        self.assertEqual(sub_sources[0]["sub_url"], "https://cdn.example/en.vtt")
+        self.assertEqual(sub_sources[0]["origin"], "https://ref.example")
+
+        dub_sources = parse_media_sources(page, audio="eng")
+        self.assertEqual(len(dub_sources), 1)
+        self.assertEqual(dub_sources[0]["url"], "https://cdn.example/dub.m3u8")
+        self.assertIsNone(dub_sources[0]["sub_url"])
+        self.assertEqual(dub_sources[0]["origin"], "https://ref.example")
+        self.assertFalse(AniCliBackend.needs_flaresolverr)
 
 
 if __name__ == "__main__":

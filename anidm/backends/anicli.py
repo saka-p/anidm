@@ -1,11 +1,13 @@
-"""ani-cli v5 (anidb.app) backend.
+"""ani-cli v5.2.4 (miruro.cx) backend.
 
-Uses the same endpoints as ani-cli 5.x over curl_cffi (Chrome TLS fingerprint)
-and downloads HLS streams with yt-dlp. Requires no FlareSolverr container.
+Uses the same miruro.cx endpoints as upstream ani-cli 5.2.x over curl_cffi
+(Chrome TLS fingerprint) and downloads HLS/direct streams with yt-dlp (and
+optional ffmpeg softsub muxing). Requires no FlareSolverr container.
 """
 
 import html
 import re
+import shutil
 import subprocess
 import urllib.parse
 from pathlib import Path
@@ -14,103 +16,178 @@ from curl_cffi import requests
 
 from .base import Anime, Backend, Episode
 
-BASE_URL = "https://anidb.app"
-SEARCH_URL = f"{BASE_URL}/browse?q={{q}}"
-EPISODES_URL = f"{BASE_URL}/api/frontend/anime/{{anime_id}}/episodes"
-LANGUAGES_URL = f"{BASE_URL}/api/frontend/episode/{{ep_id}}/languages"
+MIRURO_BASE = "https://miruro.cx"
+SEARCH_URL = f"{MIRURO_BASE}/search"
+WATCH_URL = f"{MIRURO_BASE}/watch/{{show_id}}/x"
+
+
+def _unescape_js(s):
+    if not s:
+        return ""
+    s = s.replace('\\"', '"').replace("\\/", "/").replace("\\'", "'")
+    return html.unescape(s).strip()
 
 
 def parse_search_html(page_html):
-    """Parse anidb.app /browse HTML into list[Anime]."""
+    """Parse miruro.cx /search HTML into list[Anime] with anilist_id when present."""
     low = (page_html or "").lower()
-    if "just a moment" in low:
-        raise RuntimeError("anidb.app returned a Cloudflare challenge page.")
-    if "<title>appgo.to" in low:
-        raise RuntimeError(
-            "ani-cli upstream (anidb.app) is currently unavailable. Switch Download Source to Animepahe in Preferences."
-        )
+    if "<title>just a moment" in low:
+        raise RuntimeError("miruro.cx returned a Cloudflare challenge page.")
+    m = re.search(r"items:\[(.*?)\],entityItems:", page_html or "", re.S)
+    if not m:
+        return []
+
+    raw = m.group(1)
     results = []
     seen = set()
-    flat = re.sub(r"\s+", " ", page_html or "")
-    for chunk in flat.split("<a href"):
-        m = re.search(r'anime/([a-z0-9-]+-[0-9]+)"[^>]*.*?alt="([^"]+)"', chunk)
-        if not m:
+    for chunk in re.split(r'\},\{id:"', raw):
+        if chunk.startswith('{id:"'):
+            chunk = chunk[len('{id:"'):]
+        id_m = re.match(r'([^"]+)"', chunk)
+        if not id_m:
             continue
-        slug, raw_title = m.group(1), m.group(2)
-        if slug in seen:
+        show_id = id_m.group(1)
+        if show_id in seen:
             continue
-        seen.add(slug)
+
+        title_m = re.search(r"title:\{(.*?)\}", chunk, re.S)
+        title_block = title_m.group(1) if title_m else ""
+        eng_m = re.search(r'english:"((?:\\.|[^"\\])*)"', title_block)
+        rom_m = re.search(r'romaji:"((?:\\.|[^"\\])*)"', title_block)
+        title = _unescape_js((eng_m or rom_m).group(1)) if (eng_m or rom_m) else ""
+        if not title:
+            continue
+
+        al_m = re.search(r'anilist:\["(\d+)"\]', chunk)
+        anilist_id = int(al_m.group(1)) if al_m else None
+
+        year_m = re.search(r"year:(\d{4})", chunk)
+        year = int(year_m.group(1)) if year_m else None
+
+        ep_m = re.search(r"episodes:(\d+)", chunk)
+        episodes = int(ep_m.group(1)) if ep_m else None
+
+        seen.add(show_id)
         results.append(
             Anime(
-                slug=slug,
-                title=html.unescape(raw_title).strip(),
-                episodes=None,
-                year=None,
+                slug=show_id,
+                title=title,
+                episodes=episodes,
+                year=year,
+                anilist_id=anilist_id,
             )
         )
     return results
 
 
-def anime_numeric_id(slug):
-    """Extract trailing numeric ID from a slug like 'frieren-12345'."""
-    if not slug:
-        return ""
-    return str(slug).rsplit("-", 1)[-1]
-
-
-def parse_episodes_payload(payload):
-    """Parse anidb.app episodes JSON into list[Episode]."""
-    items = payload if isinstance(payload, list) else (payload or {}).get("data") or []
-    episodes = []
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        ep_id = item.get("id")
-        number = item.get("number")
-        if ep_id is None or number is None:
-            continue
-        episodes.append(
-            Episode(
-                number=number,
-                session=str(ep_id),
-                duration="",
-                audio="sub/dub",
-            )
+def parse_episodes_html(page_html):
+    """Parse episode numbers from miruro.cx /watch/<id>/x?ep=1 HTML."""
+    low = (page_html or "").lower()
+    if "<title>just a moment" in low:
+        raise RuntimeError("miruro.cx returned a Cloudflare challenge page.")
+    raw_nums = re.findall(r"(?:[,{;]number:|[.]number=)(\d+(?:\.\d+)?)", page_html or "")
+    seen = set()
+    parsed = []
+    for raw in raw_nums:
+        val = float(raw)
+        num = int(val) if val.is_integer() else val
+        if num not in seen:
+            seen.add(num)
+            parsed.append(num)
+    parsed.sort()
+    return [
+        Episode(
+            number=num,
+            session=str(num),
+            duration="",
+            audio="sub/dub",
         )
-    return episodes
+        for num in parsed
+    ]
 
 
-def extract_embed_url(languages_payload, audio="jpn"):
-    """Select an embed URL matching preferred audio ('jpn' or 'eng'), with fallback."""
-    items = (
-        languages_payload
-        if isinstance(languages_payload, list)
-        else (languages_payload or {}).get("data") or []
-    )
-    want = "eng" if (audio or "").lower() in ("eng", "dub") else "jpn"
-    fallback = None
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        url = item.get("embed_url") or item.get("embedUrl")
-        if not url:
-            continue
-        url = str(url).replace("\\/", "/")
-        blob = " ".join(str(v).lower() for v in item.values())
-        if want in blob:
-            return url
-        if fallback is None:
-            fallback = url
-    return fallback
+def _extract_english_sub(prov_block, hoisted_prefix):
+    for m in re.finditer(r"\{[^{}]*\}", prov_block):
+        obj = m.group(0)
+        if re.search(r'language:"(?:en(?:-[^"]+|g)?|[Ee]nglish)"|label:"[Ee]nglish', obj):
+            fm = re.search(r'file:"([^"]+)"', obj)
+            if fm:
+                return _unescape_js(fm.group(1))
+    var_m = re.search(r"subtitles:([a-zA-Z_$][\w$]*)[,}]", prov_block)
+    if var_m and hoisted_prefix:
+        var = re.escape(var_m.group(1))
+        for m in re.finditer(rf'{var}\[\d+\]=\{{[^;]*?file:"([^"]+)"[^;]*', hoisted_prefix):
+            if re.search(r'language:"(?:en|[Ee]nglish)', m.group(0)):
+                return _unescape_js(m.group(1))
+    return None
 
 
-def extract_m3u8_url(embed_html):
-    """Extract master m3u8 URL from an embed page."""
-    m = re.search(r"file:\s*['\"]([^'\"]+\.m3u8[^'\"]*)['\"]", embed_html or "")
-    if m:
-        return m.group(1)
-    m = re.search(r"file:\s*['\"]([^'\"]+)['\"]", embed_html or "")
-    return m.group(1) if m else None
+def parse_media_sources(page_html, audio="jpn"):
+    """Extract candidate stream dicts from miruro.cx /watch/<id>/x?ep=<n> HTML.
+
+    Each candidate dict has keys: url, format, referer, origin, sub_url, track.
+    """
+    if not page_html:
+        return []
+    idx = page_html.find("tracks:[")
+    if idx == -1:
+        return []
+    hoisted = page_html[:idx]
+    m = re.search(r"tracks:\[(.*?)\],config:", page_html[idx:], re.S)
+    if not m:
+        return []
+    tracks_raw = m.group(1)
+
+    wanted = ("dub",) if (audio or "").lower() in ("eng", "dub") else ("ssub", "sub")
+    fallback_order = wanted + tuple(t for t in ("ssub", "sub", "dub") if t not in wanted)
+
+    track_chunks = {}
+    for chunk in re.split(r'(?=\{track:")', tracks_raw):
+        tm = re.match(r'\{track:"([^"]+)"', chunk)
+        if tm:
+            track_chunks.setdefault(tm.group(1), []).append(chunk)
+
+    for track_kind in fallback_order:
+        candidates = []
+        for tchunk in track_chunks.get(track_kind, ()):
+            for pchunk in re.split(r'(?=\{provider:")', tchunk):
+                if not pchunk.startswith('{provider:"'):
+                    continue
+                sub_url = _extract_english_sub(pchunk, hoisted) if track_kind != "dub" else None
+                for schunk in re.split(r'(?=\{server:")', pchunk):
+                    if not schunk.startswith('{server:"'):
+                        continue
+                    refr_m = re.search(r'Referer:"([^"]+)"', schunk)
+                    orig_m = re.search(r'Origin:"([^"]+)"', schunk)
+                    referer = _unescape_js(refr_m.group(1)) if refr_m else ""
+                    origin = _unescape_js(orig_m.group(1)) if orig_m else ""
+                    if not origin and referer:
+                        om = re.match(r"(https?://[^/]+)", referer)
+                        origin = om.group(1) if om else ""
+
+                    st_m = re.search(r"streams:\[(.*?)\]", schunk, re.S)
+                    if not st_m:
+                        continue
+                    for st in re.split(r'\},\{url:"', st_m.group(1)):
+                        if st.startswith('{url:"'):
+                            st = st[len('{url:"'):]
+                        um = re.match(r'([^"]+)"', st)
+                        if not um:
+                            continue
+                        url = _unescape_js(um.group(1))
+                        fmt_m = re.search(r'format:"([^"]+)"', st)
+                        fmt = fmt_m.group(1) if fmt_m else "hls"
+                        candidates.append({
+                            "url": url,
+                            "format": fmt,
+                            "referer": referer,
+                            "origin": origin,
+                            "sub_url": sub_url,
+                            "track": track_kind,
+                        })
+        if candidates:
+            return candidates
+    return []
 
 
 class AniCliBackend(Backend):
@@ -118,20 +195,27 @@ class AniCliBackend(Backend):
     needs_flaresolverr = False
     supports_catalog = False
 
-    def _get(self, url, timeout=20):
-        resp = requests.get(url, impersonate="chrome", timeout=timeout)
+    def _get(self, url, params=None, headers=None, timeout=20):
+        resp = requests.get(
+            url,
+            params=params,
+            headers=headers,
+            impersonate="chrome",
+            timeout=timeout,
+        )
         resp.raise_for_status()
         return resp
 
     def search(self, query):
-        q = urllib.parse.quote(query.strip())
-        resp = self._get(SEARCH_URL.format(q=q))
+        q = (query or "").strip()
+        if not q:
+            return []
+        resp = self._get(SEARCH_URL, params={"q": q})
         return parse_search_html(resp.text)
 
     def list_episodes(self, anime):
-        num_id = anime_numeric_id(anime.slug)
-        resp = self._get(EPISODES_URL.format(anime_id=num_id))
-        episodes = parse_episodes_payload(resp.json())
+        resp = self._get(WATCH_URL.format(show_id=anime.slug), params={"ep": "1"})
+        episodes = parse_episodes_html(resp.text)
         nums = []
         for ep in episodes:
             try:
@@ -142,16 +226,72 @@ class AniCliBackend(Backend):
             self._entry_min[anime.title] = min(nums)
         return episodes
 
-    def _resolve_stream_url(self, episode, audio="jpn"):
-        lang_resp = self._get(LANGUAGES_URL.format(ep_id=episode.session))
-        embed_url = extract_embed_url(lang_resp.json(), audio=audio)
-        if not embed_url:
-            raise RuntimeError(f"No stream sources found for episode {episode.number}.")
-        embed_resp = self._get(embed_url)
-        m3u8_url = extract_m3u8_url(embed_resp.text)
-        if not m3u8_url:
-            raise RuntimeError(f"Could not extract m3u8 stream for episode {episode.number}.")
-        return m3u8_url
+    def _resolve_sources(self, anime, episode, audio="jpn"):
+        resp = self._get(
+            WATCH_URL.format(show_id=anime.slug),
+            params={"ep": str(episode.number)},
+        )
+        sources = parse_media_sources(resp.text, audio=audio)
+        if not sources:
+            raise RuntimeError(
+                f"No playable sources found on miruro.cx for episode {episode.number}."
+            )
+        return sources
+
+    def _mux_subtitles(self, mp4_path, sub_url, referer, origin):
+        if not sub_url:
+            return
+        vtt_path = mp4_path.with_suffix(".vtt")
+        subbed_path = mp4_path.with_suffix(".subbed.mp4")
+        try:
+            headers = {}
+            if referer:
+                headers["Referer"] = referer
+            if origin:
+                headers["Origin"] = origin
+            resp = self._get(sub_url, headers=headers, timeout=15)
+            vtt_path.write_bytes(resp.content)
+        except Exception:
+            vtt_path.unlink(missing_ok=True)
+            return
+
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            return
+        try:
+            res = subprocess.run(
+                [
+                    ffmpeg,
+                    "-y",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    str(mp4_path),
+                    "-i",
+                    str(vtt_path),
+                    "-map",
+                    "0",
+                    "-map",
+                    "-0:s",
+                    "-map",
+                    "1",
+                    "-c",
+                    "copy",
+                    "-c:s",
+                    "mov_text",
+                    str(subbed_path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            if res.returncode == 0 and subbed_path.exists():
+                subbed_path.replace(mp4_path)
+                vtt_path.unlink(missing_ok=True)
+            else:
+                subbed_path.unlink(missing_ok=True)
+        except Exception:
+            subbed_path.unlink(missing_ok=True)
 
     def download(
         self,
@@ -163,66 +303,73 @@ class AniCliBackend(Backend):
         layout="jellyfin",
         audio="jpn",
     ):
-        stream_url = self._resolve_stream_url(episode, audio=audio)
+        sources = self._resolve_sources(anime, episode, audio=audio)
         final = self.library_path(anime, episode, dest_dir, layout=layout)
         final.parent.mkdir(parents=True, exist_ok=True)
         tmp_out = final.with_suffix(".part.mp4")
 
-        cmd = [
-            "yt-dlp",
-            stream_url,
-            "--impersonate",
-            "chrome",
-            "--no-skip-unavailable-fragments",
-            "--fragment-retries",
-            "10",
-            "-N",
-            "8",
-            "--newline",
-            "--progress-template",
-            "download:ANIDM %(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s",
-            "-o",
-            str(tmp_out),
-        ]
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-            start_new_session=True,
-        )
-        if on_proc:
-            on_proc(proc)
-
-        tail = []
-        for line in proc.stdout:
-            line = line.strip()
-            if line.startswith("ANIDM"):
-                parts = line[len("ANIDM"):].strip().split("|")
-                if len(parts) == 3:
-                    pct = parts[0].strip().rstrip("%")
-                    try:
-                        percent = float(pct)
-                    except ValueError:
-                        continue
-                    if on_progress:
-                        on_progress(percent, parts[1].strip(), parts[2].strip())
-            elif line:
-                tail.append(line)
-                tail = tail[-25:]
-
-        proc.wait()
-        if proc.returncode != 0:
+        last_error = None
+        for src in sources:
             tmp_out.unlink(missing_ok=True)
-            detail = "\n".join(tail)
-            raise RuntimeError(
+            cmd = [
+                "yt-dlp",
+                src["url"],
+                "--impersonate",
+                "chrome",
+                "--no-skip-unavailable-fragments",
+                "--fragment-retries",
+                "10",
+                "-N",
+                "8",
+                "--newline",
+                "--progress-template",
+                "download:ANIDM %(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s",
+                "-o",
+                str(tmp_out),
+            ]
+            if src.get("referer"):
+                cmd.extend(["--referer", src["referer"]])
+            if src.get("origin"):
+                cmd.extend(["--add-header", f"Origin: {src['origin']}"])
+
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                start_new_session=True,
+            )
+            if on_proc:
+                on_proc(proc)
+
+            tail = []
+            for line in proc.stdout:
+                line = line.strip()
+                if line.startswith("ANIDM"):
+                    parts = line[len("ANIDM"):].strip().split("|")
+                    if len(parts) == 3:
+                        pct = parts[0].strip().rstrip("%")
+                        try:
+                            percent = float(pct)
+                        except ValueError:
+                            continue
+                        if on_progress:
+                            on_progress(percent, parts[1].strip(), parts[2].strip())
+                elif line:
+                    tail.append(line)
+                    tail = tail[-25:]
+
+            proc.wait()
+            if proc.returncode == 0 and tmp_out.exists():
+                tmp_out.replace(final)
+                self._mux_subtitles(final, src.get("sub_url"), src.get("referer"), src.get("origin"))
+                return str(final)
+
+            tmp_out.unlink(missing_ok=True)
+            last_error = (
                 f"ani-cli download failed (exit {proc.returncode}) for episode "
-                f"{episode.number}:\n{detail}"
+                f"{episode.number}:\n" + "\n".join(tail)
             )
 
-        if tmp_out.exists():
-            tmp_out.replace(final)
-        elif not final.exists():
-            raise RuntimeError(f"yt-dlp finished but output file was not found at {final}.")
-        return str(final)
+        raise RuntimeError(last_error or f"ani-cli download failed for episode {episode.number}.")

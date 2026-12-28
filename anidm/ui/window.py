@@ -291,6 +291,9 @@ class AniDmWindow(Adw.ApplicationWindow):
         return scale_crop(pixbuf, tw, th)
 
     def _load_cover(self, info, picture):
+        self._load_cover_sized(info, picture, COVER_W, COVER_H)
+
+    def _load_cover_sized(self, info, picture, w, h):
         if not info.cover_url:
             return
         if info.anilist_id is not None:
@@ -308,8 +311,28 @@ class AniDmWindow(Adw.ApplicationWindow):
             loader = GdkPixbuf.PixbufLoader()
             loader.write(data)
             loader.close()
-            pixbuf = scale_crop(loader.get_pixbuf(), COVER_W, COVER_H)
+            pixbuf = scale_crop(loader.get_pixbuf(), w, h)
             texture = Gdk.Texture.new_for_pixbuf(pixbuf)
+        except Exception:
+            return
+        GLib.idle_add(picture.set_paintable, texture)
+
+    def _load_banner_url(self, url, picture):
+        if not url:
+            return
+        cache_file = COVER_CACHE / ("banner_" + hashlib.md5(url.encode()).hexdigest() + ".img")
+        try:
+            if cache_file.exists():
+                data = cache_file.read_bytes()
+            else:
+                resp = requests.get(url, impersonate="chrome", timeout=15)
+                resp.raise_for_status()
+                data = resp.content
+                cache_file.write_bytes(data)
+            loader = GdkPixbuf.PixbufLoader()
+            loader.write(data)
+            loader.close()
+            texture = Gdk.Texture.new_for_pixbuf(loader.get_pixbuf())
         except Exception:
             return
         GLib.idle_add(picture.set_paintable, texture)
@@ -514,6 +537,7 @@ class AniDmWindow(Adw.ApplicationWindow):
         PreferencesDialog(self).present(self)
 
     def _on_close_request(self, *_):
+        self.home.stop_timers()
         self.mpris.stop()
         return False
 
@@ -546,11 +570,121 @@ class AniDmApp(Adw.Application):
 
     def _load_css(self):
         provider = Gtk.CssProvider()
-        provider.load_from_string(
-            ".cover { border-radius: 12px; }"
-            ".ep-divider { background-color: alpha(currentColor, 0.0); }"
-            ".home-card { padding: 6px; border-radius: 14px; }"
-        )
+        provider.load_from_string("""
+            .cover { border-radius: 12px; }
+            .ep-divider { background-color: alpha(currentColor, 0.0); }
+            .hero-card {
+                border-radius: 16px;
+                border: 1px solid alpha(currentColor, 0.14);
+                background-color: #16161c;
+                box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+            }
+            .hero-scrim {
+                background: linear-gradient(
+                    to right,
+                    rgba(10, 10, 14, 0.94) 0%,
+                    rgba(10, 10, 14, 0.78) 44%,
+                    rgba(10, 10, 14, 0.28) 76%,
+                    rgba(10, 10, 14, 0.08) 100%
+                );
+            }
+            .hero-eyebrow {
+                background-color: alpha(@accent_bg_color, 0.90);
+                color: @accent_fg_color;
+                border-radius: 999px;
+                padding: 3px 11px;
+                font-size: 11px;
+                font-weight: 800;
+                letter-spacing: 0.05em;
+            }
+            .hero-title {
+                color: #ffffff;
+                font-size: 26px;
+                font-weight: 800;
+                text-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
+            }
+            .hero-meta {
+                color: rgba(255, 255, 255, 0.86);
+                font-size: 13px;
+                font-weight: 600;
+            }
+            .hero-desc {
+                color: rgba(255, 255, 255, 0.78);
+                font-size: 13px;
+            }
+            .hero-genre {
+                background-color: rgba(255, 255, 255, 0.15);
+                color: rgba(255, 255, 255, 0.95);
+                border-radius: 999px;
+                padding: 3px 10px;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            .hero-nav-btn {
+                background-color: rgba(16, 16, 22, 0.65);
+                color: #ffffff;
+                border: 1px solid rgba(255, 255, 255, 0.18);
+                min-width: 34px;
+                min-height: 34px;
+            }
+            .hero-nav-btn:hover {
+                background-color: rgba(16, 16, 22, 0.88);
+            }
+            .hero-dot {
+                min-width: 8px;
+                min-height: 8px;
+                padding: 0;
+                border-radius: 999px;
+                background-color: rgba(255, 255, 255, 0.36);
+                border: none;
+            }
+            .hero-dot-active {
+                min-width: 22px;
+                background-color: #ffffff;
+            }
+            .home-card {
+                padding: 4px;
+                border-radius: 14px;
+                transition: background-color 140ms ease;
+            }
+            .home-card:hover {
+                background-color: alpha(currentColor, 0.08);
+            }
+            .poster-frame {
+                border-radius: 12px;
+                border: 1px solid alpha(currentColor, 0.12);
+                background-color: alpha(currentColor, 0.06);
+                box-shadow: 0 4px 12px rgba(0, 0, 0, 0.20);
+            }
+            .score-badge {
+                background-color: rgba(12, 12, 16, 0.82);
+                color: #ffffff;
+                border-radius: 8px;
+                padding: 2px 7px;
+                font-size: 11px;
+                font-weight: 700;
+            }
+            .format-badge {
+                background-color: rgba(12, 12, 16, 0.76);
+                color: rgba(255, 255, 255, 0.94);
+                border-radius: 6px;
+                padding: 2px 6px;
+                font-size: 10px;
+                font-weight: 700;
+            }
+            .card-title {
+                font-weight: 600;
+                font-size: 13px;
+            }
+            .continue-bar trough, .continue-bar progress {
+                min-height: 4px;
+                border-radius: 0;
+            }
+            .shelf-arrow {
+                min-width: 30px;
+                min-height: 30px;
+            }
+        """)
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(),
             provider,

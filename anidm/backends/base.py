@@ -10,6 +10,7 @@ class Anime:
     title: str
     episodes: int | None
     year: int | None
+    anilist_id: int | None = None
 
 
 @dataclass

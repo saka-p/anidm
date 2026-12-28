@@ -19,7 +19,7 @@ Shared engineering guide for AI agents maintaining `anidm` (GTK4/libadwaita anim
 - `anidm/synopsis_fading.py`: Custom GTK widget for fading/expanding synopsis text.
 - `anidm/backends/base.py`: `Backend` ABC and `Anime` / `Episode` dataclasses (the swappable-source seam with `warm_up`, `cleanup_temp`, `needs_flaresolverr`, `supports_catalog`, and library path delegation).
 - `anidm/backends/animepahe.py`: Animepahe search, episode listing, download invocation, and clearance reuse.
-- `anidm/backends/anicli.py`: `AniCliBackend` using `anidb.app` (ani-cli 5.x protocol) over `curl_cffi` + `yt-dlp`; requires no FlareSolverr.
+- `anidm/backends/anicli.py`: `AniCliBackend` using `miruro.cx` (ani-cli 5.2.x protocol) over `curl_cffi` + `yt-dlp` (with softsub muxing and AniList ID matching); requires no FlareSolverr.
 - `anidm/downloads.py`: `DownloadManager` threaded worker queue, pause/resume/stop (SIGTERM process group), progress updates, error draining.
 - `anidm/catalog.py`: Local animepahe catalog cache (`~/.cache/ani-dm/catalog.json`, 24h TTL) for fast, cookie-free search.
 - `anidm/meta.py`: Indexes baked `anidm/data/metadata.json` by session slug and normalized title (`_norm` intentionally keeps `?`), plus `get_by_tmdb_season()`.

@@ -27,6 +27,7 @@ _HOME_MEDIA_FIELDS = """
       averageScore
       genres
       coverImage { large extraLarge }
+      bannerImage
       format
       description
 """
@@ -68,6 +69,7 @@ query ($ids: [Int]) {
             averageScore
             genres
             coverImage { large extraLarge }
+            bannerImage
             format
             description
           }
@@ -126,6 +128,7 @@ query ($search: String) {
       averageScore
       genres
       coverImage { large extraLarge }
+      bannerImage
       format
       description
     }
@@ -149,6 +152,7 @@ query ($id: Int) {
           averageScore
           genres
           coverImage { large extraLarge }
+          bannerImage
           format
           description
         }
@@ -174,6 +178,7 @@ class AnimeInfo:
     cover_url_large: str | None
     format: str | None
     description: str | None
+    banner_url: str | None = None
 
 
 @dataclass
@@ -199,6 +204,7 @@ def _node_to_anime_info(node):
         cover_url_large=(node.get("coverImage") or {}).get("extraLarge"),
         format=node.get("format"),
         description=node.get("description"),
+        banner_url=node.get("bannerImage"),
     )
 
 
@@ -231,6 +237,7 @@ class AniListClient:
                 cover_url_large=(m["coverImage"] or {}).get("extraLarge"),
                 format=m.get("format"),
                 description=m.get("description"),
+                banner_url=m.get("bannerImage"),
             ))
         return results
 
