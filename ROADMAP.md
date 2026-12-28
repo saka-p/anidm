@@ -69,5 +69,5 @@ Goal: Prove out the `Backend` ABC seam and add resilience when animepahe or Flar
 
 Goal: Move beyond search-only to browsing anime by genre, popularity, airing season, and trending lists.
 
-- [ ] **5.1 AniList browse queries:** Trending, popular, seasonal, and genre-filtered queries with pagination and local caching.
-- [ ] **5.2 Browse tab in `AniDmWindow`:** Filter chips/dropdowns + cover grid wired into existing `EpisodePage` flow (or evaluate a companion web UI if desired).
+- [x] **5.1 AniList home & recommendation queries (`anidm/metadata/anilist.py`):** Single-request batched seasonal/trending/popular query + personalized `recommendations` query seeded from watched/library shows, with 6h atomic disk caching. (DeepSeek)
+- [x] **5.2 Home tab in `AniDmWindow` (`anidm/ui/home_view.py`):** Native GNOME horizontal carousels ("Because You Watched", "New This Season", "Trending Now", "Top Rated") wired into `EpisodePage` with async cover loading and refresh. (Lead)

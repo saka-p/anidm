@@ -1,0 +1,535 @@
+import datetime
+import json
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from anidm.metadata.anilist import (
+    HOME_CACHE_MAX_AGE,
+    HOME_CACHE_PATH,
+    HOME_QUERY,
+    HOME_RECS_CACHE_PATH,
+    RECOMMENDATIONS_QUERY,
+    AniListClient,
+    AnimeInfo,
+    current_anime_season,
+)
+
+
+class FakeResponse:
+    def __init__(self, data):
+        self._data = data
+        self.raise_for_status_called = False
+
+    def raise_for_status(self):
+        self.raise_for_status_called = True
+
+    def json(self):
+        return self._data
+
+
+def make_media(
+    media_id,
+    romaji="Romaji",
+    english=None,
+    year=2024,
+    season="SPRING",
+    episodes=12,
+    score=80,
+    genres=None,
+    cover_large="https://example.com/large.jpg",
+    cover_xl="https://example.com/xl.jpg",
+    fmt="TV",
+    description="desc",
+):
+    return {
+        "id": media_id,
+        "title": {"romaji": romaji, "english": english},
+        "startDate": {"year": year},
+        "season": season,
+        "episodes": episodes,
+        "averageScore": score,
+        "genres": genres if genres is not None else ["Action"],
+        "coverImage": {"large": cover_large, "extraLarge": cover_xl},
+        "format": fmt,
+        "description": description,
+    }
+
+
+def home_payload(seasonal, trending, popular):
+    return {
+        "data": {
+            "seasonal": {"media": seasonal},
+            "trending": {"media": trending},
+            "popular": {"media": popular},
+        }
+    }
+
+
+def recs_payload(seeds):
+    return {
+        "data": {
+            "Page": {
+                "media": [
+                    {
+                        "id": seed_id,
+                        "recommendations": {"nodes": nodes},
+                    }
+                    for seed_id, nodes in seeds
+                ]
+            }
+        }
+    }
+
+
+class CurrentAnimeSeasonTests(unittest.TestCase):
+    def test_all_quarters(self):
+        cases = [
+            (datetime.date(2026, 1, 1), ("WINTER", 2026)),
+            (datetime.date(2026, 3, 31), ("WINTER", 2026)),
+            (datetime.date(2025, 4, 1), ("SPRING", 2025)),
+            (datetime.date(2025, 6, 30), ("SPRING", 2025)),
+            (datetime.date(2024, 7, 1), ("SUMMER", 2024)),
+            (datetime.date(2024, 9, 30), ("SUMMER", 2024)),
+            (datetime.date(2023, 10, 1), ("FALL", 2023)),
+            (datetime.date(2023, 12, 31), ("FALL", 2023)),
+        ]
+        for dt, expected in cases:
+            with self.subTest(dt=dt):
+                self.assertEqual(current_anime_season(dt), expected)
+
+    def test_constants(self):
+        self.assertEqual(
+            HOME_CACHE_PATH,
+            Path.home() / ".cache" / "ani-dm" / "home.json",
+        )
+        self.assertEqual(
+            HOME_RECS_CACHE_PATH,
+            Path.home() / ".cache" / "ani-dm" / "home_recs.json",
+        )
+        self.assertEqual(HOME_CACHE_MAX_AGE, 6 * 3600)
+
+
+class GetHomeFeedsTests(unittest.TestCase):
+    def setUp(self):
+        self.client = AniListClient()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cache_path = Path(self.tmp.name) / "home.json"
+
+    def _make_payload(self):
+        return home_payload(
+            [make_media(1, "Seasonal One", "Seasonal One EN", year=2026)],
+            [make_media(2, "Trending Two", None, score=88)],
+            [make_media(3, "Popular Three", "Popular Three EN", score=95)],
+        )
+
+    def test_parses_all_feeds_and_saved_cache(self):
+        with mock.patch(
+            "anidm.metadata.anilist.current_anime_season",
+            return_value=("SPRING", 2026),
+        ), mock.patch(
+            "anidm.metadata.anilist.requests.post",
+            return_value=FakeResponse(self._make_payload()),
+        ) as post:
+            feeds = self.client.get_home_feeds(cache_path=self.cache_path)
+
+        post.assert_called_once()
+        args, kwargs = post.call_args
+        self.assertEqual(args[0], "https://graphql.anilist.co")
+        self.assertEqual(kwargs["json"]["query"], HOME_QUERY)
+        self.assertEqual(
+            kwargs["json"]["variables"],
+            {"season": "SPRING", "seasonYear": 2026},
+        )
+        self.assertEqual(kwargs["impersonate"], "chrome")
+        self.assertEqual(kwargs["timeout"], 15)
+
+        self.assertEqual(set(feeds.keys()), {"seasonal", "trending", "popular"})
+        self.assertEqual([m.anilist_id for m in feeds["seasonal"]], [1])
+        self.assertEqual([m.anilist_id for m in feeds["trending"]], [2])
+        self.assertEqual([m.anilist_id for m in feeds["popular"]], [3])
+        info = feeds["seasonal"][0]
+        self.assertIsInstance(info, AnimeInfo)
+        self.assertEqual(info.title, "Seasonal One EN")
+        self.assertEqual(info.romaji, "Seasonal One")
+        self.assertEqual(info.english, "Seasonal One EN")
+        self.assertEqual(info.year, 2026)
+        self.assertEqual(info.season, "SPRING")
+        self.assertEqual(info.score, 80)
+        self.assertEqual(info.genres, ["Action"])
+        self.assertEqual(info.cover_url, "https://example.com/large.jpg")
+        self.assertEqual(info.cover_url_large, "https://example.com/xl.jpg")
+        self.assertEqual(info.format, "TV")
+        self.assertEqual(info.description, "desc")
+
+        saved = json.loads(self.cache_path.read_text())
+        self.assertEqual(saved["season"], "SPRING")
+        self.assertEqual(saved["year"], 2026)
+        self.assertEqual(len(saved["feeds"]["popular"]), 1)
+
+    def test_cache_hit_skips_network(self):
+        response = FakeResponse(self._make_payload())
+        with mock.patch(
+            "anidm.metadata.anilist.current_anime_season",
+            return_value=("SPRING", 2026),
+        ), mock.patch(
+            "anidm.metadata.anilist.requests.post",
+            return_value=response,
+        ) as post:
+            first = self.client.get_home_feeds(cache_path=self.cache_path)
+            second = self.client.get_home_feeds(cache_path=self.cache_path)
+
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(first, second)
+        self.assertEqual(
+            sorted(p.name for p in self.cache_path.parent.iterdir()),
+            ["home.json"],
+        )
+
+    def test_force_refresh_bypasses_cache(self):
+        responses = [
+            FakeResponse(home_payload(
+                [make_media(1, "Old Seasonal")],
+                [make_media(2, "Old Trending")],
+                [make_media(3, "Old Popular")],
+            )),
+            FakeResponse(home_payload(
+                [make_media(4, "New Seasonal")],
+                [make_media(5, "New Trending")],
+                [make_media(6, "New Popular")],
+            )),
+        ]
+        with mock.patch(
+            "anidm.metadata.anilist.current_anime_season",
+            return_value=("SPRING", 2026),
+        ), mock.patch(
+            "anidm.metadata.anilist.requests.post",
+            side_effect=responses,
+        ) as post:
+            first = self.client.get_home_feeds(cache_path=self.cache_path)
+            second = self.client.get_home_feeds(
+                cache_path=self.cache_path,
+                force_refresh=True,
+            )
+
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(first["seasonal"][0].anilist_id, 1)
+        self.assertEqual(second["seasonal"][0].anilist_id, 4)
+
+    def test_season_rollover_invalidates_cache(self):
+        spring = FakeResponse(home_payload(
+            [make_media(1, "Spring")], [], []
+        ))
+        summer = FakeResponse(home_payload(
+            [make_media(2, "Summer")], [], []
+        ))
+        with mock.patch(
+            "anidm.metadata.anilist.requests.post",
+            side_effect=[spring, summer],
+        ) as post:
+            with mock.patch(
+                "anidm.metadata.anilist.current_anime_season",
+                return_value=("SPRING", 2026),
+            ):
+                first = self.client.get_home_feeds(cache_path=self.cache_path)
+            with mock.patch(
+                "anidm.metadata.anilist.current_anime_season",
+                return_value=("SUMMER", 2026),
+            ):
+                second = self.client.get_home_feeds(cache_path=self.cache_path)
+                third = self.client.get_home_feeds(cache_path=self.cache_path)
+
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(first["seasonal"][0].anilist_id, 1)
+        self.assertEqual(second["seasonal"][0].anilist_id, 2)
+        self.assertEqual(third, second)
+        saved = json.loads(self.cache_path.read_text())
+        self.assertEqual(saved["season"], "SUMMER")
+        self.assertEqual(post.call_args_list[1][1]["json"]["variables"], {
+            "season": "SUMMER",
+            "seasonYear": 2026,
+        })
+
+    def test_expired_cache_refetches(self):
+        self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+        self.cache_path.write_text(json.dumps({
+            "saved": time.time() - HOME_CACHE_MAX_AGE - 10,
+            "season": "SPRING",
+            "year": 2026,
+            "feeds": {"seasonal": [], "trending": [], "popular": []},
+        }))
+        with mock.patch(
+            "anidm.metadata.anilist.current_anime_season",
+            return_value=("SPRING", 2026),
+        ), mock.patch(
+            "anidm.metadata.anilist.requests.post",
+            return_value=FakeResponse(self._make_payload()),
+        ) as post:
+            feeds = self.client.get_home_feeds(cache_path=self.cache_path)
+
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(feeds["seasonal"][0].anilist_id, 1)
+
+    def test_corrupt_cache_recovers(self):
+        self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+        self.cache_path.write_text("{broken")
+        with mock.patch(
+            "anidm.metadata.anilist.current_anime_season",
+            return_value=("SPRING", 2026),
+        ), mock.patch(
+            "anidm.metadata.anilist.requests.post",
+            return_value=FakeResponse(self._make_payload()),
+        ) as post:
+            feeds = self.client.get_home_feeds(cache_path=self.cache_path)
+
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(feeds["popular"][0].anilist_id, 3)
+
+
+class GetRecommendationsForTests(unittest.TestCase):
+    def setUp(self):
+        self.client = AniListClient()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cache_path = Path(self.tmp.name) / "home_recs.json"
+
+    def _node(self, media_id, rating, score=75):
+        return {
+            "rating": rating,
+            "mediaRecommendation": None if media_id is None else make_media(
+                media_id,
+                f"Rec {media_id}",
+                score=score,
+            ),
+        }
+
+    def _payload(self):
+        return recs_payload([
+            (10, [
+                self._node(100, 80, score=80),
+                self._node(101, 50, score=90),
+                self._node(200, 90, score=60),
+                self._node(10, 99, score=99),
+                self._node(999, 99, score=99),
+                self._node(None, 99, score=99),
+            ]),
+            (20, [
+                self._node(100, 70, score=80),
+                self._node(101, 60, score=90),
+                self._node(102, None, score=99),
+                self._node(103, 30, score=88),
+            ]),
+            (30, [
+                self._node(104, 20, score=70),
+            ]),
+            (40, [
+                self._node(105, 20, score=95),
+            ]),
+        ])
+
+    def test_empty_or_invalid_seeds_return_empty_without_network(self):
+        with mock.patch("anidm.metadata.anilist.requests.post") as post:
+            self.assertEqual(
+                self.client.get_recommendations_for(
+                    [], cache_path=self.cache_path
+                ),
+                [],
+            )
+            self.assertEqual(
+                self.client.get_recommendations_for(
+                    [None, "bad", 0, -1], cache_path=self.cache_path
+                ),
+                [],
+            )
+            post.assert_not_called()
+        self.assertFalse(self.cache_path.exists())
+
+    def test_cleans_seeds_dedupes_excludes_and_ranks(self):
+        with mock.patch(
+            "anidm.metadata.anilist.requests.post",
+            return_value=FakeResponse(self._payload()),
+        ) as post:
+            result = self.client.get_recommendations_for(
+                [10, "20", 10, None, "bad", 30, 40, 50, 60, 70],
+                exclude_ids=[999],
+                cache_path=self.cache_path,
+            )
+
+        post.assert_called_once()
+        args, kwargs = post.call_args
+        self.assertEqual(args[0], "https://graphql.anilist.co")
+        self.assertEqual(kwargs["json"]["query"], RECOMMENDATIONS_QUERY)
+        self.assertEqual(
+            kwargs["json"]["variables"],
+            {"ids": [10, 20, 30, 40, 50, 60]},
+        )
+        self.assertEqual(kwargs["impersonate"], "chrome")
+        self.assertEqual(kwargs["timeout"], 15)
+
+        ids = [info.anilist_id for info in result]
+        self.assertEqual(ids, [100, 101, 200, 103, 105, 104, 102])
+        self.assertTrue(all(isinstance(info, AnimeInfo) for info in result))
+        self.assertEqual(result[0].title, "Rec 100")
+        self.assertNotIn(10, ids)
+        self.assertNotIn(999, ids)
+
+    def test_limit_slices_and_caches_atomically(self):
+        with mock.patch(
+            "anidm.metadata.anilist.requests.post",
+            return_value=FakeResponse(self._payload()),
+        ):
+            result = self.client.get_recommendations_for(
+                [10, 20, 30, 40],
+                limit=3,
+                cache_path=self.cache_path,
+            )
+
+        self.assertEqual(
+            [info.anilist_id for info in result],
+            [100, 101, 999],
+        )
+        self.assertEqual(
+            sorted(p.name for p in self.cache_path.parent.iterdir()),
+            ["home_recs.json"],
+        )
+        saved = json.loads(self.cache_path.read_text())
+        self.assertEqual(saved["seed_ids"], [10, 20, 30, 40])
+        self.assertEqual(
+            [entry["anilist_id"] for entry in saved["items"]],
+            [100, 101, 999],
+        )
+
+    def test_cache_hit_matches_sorted_seed_ids(self):
+        response = FakeResponse(self._payload())
+        with mock.patch(
+            "anidm.metadata.anilist.requests.post",
+            return_value=response,
+        ) as post:
+            first = self.client.get_recommendations_for(
+                [10, 20], cache_path=self.cache_path
+            )
+            second = self.client.get_recommendations_for(
+                [20, 10, 10], cache_path=self.cache_path
+            )
+
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(first, second)
+
+    def test_seed_change_invalidates_cache(self):
+        first_payload = recs_payload([
+            (10, [self._node(100, 50)]),
+        ])
+        second_payload = recs_payload([
+            (10, [self._node(100, 50)]),
+            (21, [self._node(201, 80)]),
+        ])
+        with mock.patch(
+            "anidm.metadata.anilist.requests.post",
+            side_effect=[
+                FakeResponse(first_payload),
+                FakeResponse(second_payload),
+            ],
+        ) as post:
+            first = self.client.get_recommendations_for(
+                [10, 20], cache_path=self.cache_path
+            )
+            second = self.client.get_recommendations_for(
+                [10, 21], cache_path=self.cache_path
+            )
+
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual([i.anilist_id for i in first], [100])
+        self.assertEqual([i.anilist_id for i in second], [201, 100])
+        self.assertEqual(
+            post.call_args_list[1][1]["json"]["variables"],
+            {"ids": [10, 21]},
+        )
+        saved = json.loads(self.cache_path.read_text())
+        self.assertEqual(saved["seed_ids"], [10, 21])
+
+    def test_force_refresh_bypasses_cache(self):
+        payload = recs_payload([
+            (10, [self._node(100, 50)]),
+        ])
+        with mock.patch(
+            "anidm.metadata.anilist.requests.post",
+            return_value=FakeResponse(payload),
+        ) as post:
+            self.client.get_recommendations_for(
+                [10], cache_path=self.cache_path
+            )
+            self.client.get_recommendations_for(
+                [10],
+                cache_path=self.cache_path,
+                force_refresh=True,
+            )
+
+        self.assertEqual(post.call_count, 2)
+
+    def test_expired_recs_cache_refetches(self):
+        self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+        self.cache_path.write_text(json.dumps({
+            "saved": time.time() - HOME_CACHE_MAX_AGE - 10,
+            "seed_ids": [10],
+            "items": [],
+        }))
+        payload = recs_payload([
+            (10, [self._node(100, 50)]),
+        ])
+        with mock.patch(
+            "anidm.metadata.anilist.requests.post",
+            return_value=FakeResponse(payload),
+        ) as post:
+            result = self.client.get_recommendations_for(
+                [10], cache_path=self.cache_path
+            )
+
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual([i.anilist_id for i in result], [100])
+
+    def test_corrupt_recs_cache_recovers(self):
+        self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+        self.cache_path.write_text("not json")
+        payload = recs_payload([
+            (10, [self._node(100, 50)]),
+        ])
+        with mock.patch(
+            "anidm.metadata.anilist.requests.post",
+            return_value=FakeResponse(payload),
+        ) as post:
+            result = self.client.get_recommendations_for(
+                [10], cache_path=self.cache_path
+            )
+
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual([i.anilist_id for i in result], [100])
+
+
+class QueryShapeTests(unittest.TestCase):
+    def test_home_query_contains_feeds_and_filters(self):
+        for fragment in (
+            "seasonal:",
+            "trending:",
+            "popular:",
+            "POPULARITY_DESC",
+            "TRENDING_DESC",
+            "SCORE_DESC",
+            "popularity_greater: 30000",
+            "isAdult: false",
+            "perPage: 16",
+        ):
+            self.assertIn(fragment, HOME_QUERY)
+
+    def test_recommendations_query_shape(self):
+        self.assertIn("media(id_in: $ids, type: ANIME)", RECOMMENDATIONS_QUERY)
+        self.assertIn("perPage: 6", RECOMMENDATIONS_QUERY)
+        self.assertIn("recommendations(perPage: 8, sort: RATING_DESC)", RECOMMENDATIONS_QUERY)
+        self.assertIn("rating", RECOMMENDATIONS_QUERY)
+        self.assertIn("mediaRecommendation", RECOMMENDATIONS_QUERY)
+
+
+if __name__ == "__main__":
+    unittest.main()

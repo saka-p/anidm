@@ -22,6 +22,7 @@ from ..metadata.anilist import AniListClient, AnimeInfo
 from ..mpris import MprisMonitor
 from ..watch_state import WatchStore
 from .episode_page import EpisodePage
+from .home_view import HomeView
 from .library_view import LibraryView
 from .preferences import PreferencesDialog
 from .widgets import COVER_CACHE, COVER_H, COVER_MARGIN, COVER_W, ProgressRing, scale_crop
@@ -98,6 +99,10 @@ class AniDmWindow(Adw.ApplicationWindow):
         box.append(scroller)
 
         self.view_stack = Adw.ViewStack()
+        self.home = HomeView(self)
+        self.view_stack.add_titled_with_icon(
+            self.home, "home", "Home", "go-home-symbolic"
+        )
         self.view_stack.add_titled_with_icon(box, "search", "Search", "system-search-symbolic")
 
         self.library = LibraryView(self)
@@ -105,6 +110,7 @@ class AniDmWindow(Adw.ApplicationWindow):
             self.library, "library", "Library", "folder-videos-symbolic"
         )
         self.view_stack.connect("notify::visible-child-name", self._on_view_changed)
+        self.home.ensure_loaded()
 
         switcher = Adw.ViewSwitcher()
         switcher.set_stack(self.view_stack)
@@ -202,8 +208,11 @@ class AniDmWindow(Adw.ApplicationWindow):
         self._refresh_downloads()
 
     def _on_view_changed(self, *args):
-        if self.view_stack.get_visible_child_name() == "library":
+        name = self.view_stack.get_visible_child_name()
+        if name == "library":
             self.library.refresh()
+        elif name == "home":
+            self.home.ensure_loaded()
 
     def _on_search(self, entry):
         query = entry.get_text().strip()
@@ -540,6 +549,7 @@ class AniDmApp(Adw.Application):
         provider.load_from_string(
             ".cover { border-radius: 12px; }"
             ".ep-divider { background-color: alpha(currentColor, 0.0); }"
+            ".home-card { padding: 6px; border-radius: 14px; }"
         )
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(),
