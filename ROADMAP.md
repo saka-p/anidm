@@ -40,9 +40,9 @@ Goal: Track what the user watches in external media players (mpv, VLC, Celluloid
 
 Goal: Let the user configure library layout, paths, and playback/download defaults in-app.
 
-- [ ] **2.1 Config store (`anidm/config.py`):** Load/save `~/.config/ani-dm/config.json` with typed defaults: `library_dir`, `library_layout` (`jellyfin` | `flat`), `audio_default` (`jpn` | `eng`), `player_mode` (`default` | `custom`), `player_command`, `confirm_delete`. Unit tested offline. (Good for DeepSeek)
-- [ ] **2.2 Support `flat` layout in `anidm/library.py`:** Add flat layout path/scan support cleanly inside the single layout module. Decide with user whether switching layout migrates existing files or applies only to new downloads. (Lead)
-- [ ] **2.3 Adw.PreferencesDialog (`anidm/ui/preferences.py`):** Wire Settings button in header bar menu to `config.py` and refresh views/manager when settings change. (Good for DeepSeek)
+- [x] **2.1 Config store (`anidm/config.py`):** Load/save `~/.config/ani-dm/config.json` with typed defaults: `library_dir`, `library_layout` (`jellyfin` | `flat`), `audio_default` (`jpn` | `eng`), `player_mode` (`default` | `custom`), `player_command`, `confirm_delete`. Unit tested offline. (Good for DeepSeek)
+- [x] **2.2 Support `flat` layout in `anidm/library.py`:** Add flat layout path/scan support cleanly inside the single layout module. Applies to new downloads and library scanning without moving existing files. (Lead)
+- [x] **2.3 Adw.PreferencesDialog (`anidm/ui/preferences.py`):** Wire Settings button in header bar to `config.py` and refresh views/manager when settings change. (Lead)
 
 ---
 

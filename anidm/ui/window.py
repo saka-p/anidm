@@ -15,13 +15,14 @@ from gi.repository import Adw, Gdk, GdkPixbuf, GLib, Gtk, Pango
 from .. import catalog, flaresolverr, meta
 from ..backends.animepahe import AnimepaheBackend
 from ..backends.base import Anime
+from ..config import load_config, save_config
 from ..downloads import DownloadManager
-from ..library import LIBRARY_DIR
 from ..metadata.anilist import AniListClient, AnimeInfo
 from ..mpris import MprisMonitor
 from ..watch_state import WatchStore
 from .episode_page import EpisodePage
 from .library_view import LibraryView
+from .preferences import PreferencesDialog
 from .widgets import COVER_CACHE, COVER_H, COVER_MARGIN, COVER_W, ProgressRing, scale_crop
 
 
@@ -34,6 +35,7 @@ class AniDmWindow(Adw.ApplicationWindow):
 
         COVER_CACHE.mkdir(parents=True, exist_ok=True)
 
+        self.config = load_config()
         self.anilist = AniListClient()
         self.backend = AnimepaheBackend()
         self.backend.cleanup_temp()
@@ -45,18 +47,19 @@ class AniDmWindow(Adw.ApplicationWindow):
         self._queue_btns = []
         self.manager = DownloadManager(
             self.backend,
-            LIBRARY_DIR,
+            self.library_dir,
             on_change=lambda: GLib.idle_add(self._refresh_downloads),
+            layout=self.library_layout,
         )
         self.watch_store = WatchStore()
         self.mpris = MprisMonitor(
             self.watch_store,
-            LIBRARY_DIR,
+            self.library_dir,
             on_update=lambda _entry: GLib.idle_add(self._on_watch_updated),
         )
         self.mpris.start()
         self.connect("close-request", self._on_close_request)
-        self.skip_delete_confirm = False
+        self.skip_delete_confirm = not self.config.confirm_delete
 
         self.search_entry = Gtk.SearchEntry()
         self.search_entry.set_placeholder_text("Search anime…")
@@ -100,9 +103,14 @@ class AniDmWindow(Adw.ApplicationWindow):
         switcher.set_stack(self.view_stack)
         switcher.set_policy(Adw.ViewSwitcherPolicy.WIDE)
 
+        prefs_btn = Gtk.Button(icon_name="preferences-system-symbolic")
+        prefs_btn.set_tooltip_text("Preferences")
+        prefs_btn.connect("clicked", self._on_open_preferences)
+
         root_header = Adw.HeaderBar()
         root_header.set_title_widget(switcher)
         root_header.pack_start(self._make_queue_btn())
+        root_header.pack_end(prefs_btn)
 
         root_toolbar = Adw.ToolbarView()
         root_toolbar.add_top_bar(root_header)
@@ -439,6 +447,33 @@ class AniDmWindow(Adw.ApplicationWindow):
                 )
             else:
                 self._dl_sub.set_label(job.speed or "Downloading…")
+
+    @property
+    def library_dir(self):
+        return self.config.library_path_obj()
+
+    @property
+    def library_layout(self):
+        return self.config.library_layout
+
+    def update_config(self, **kwargs):
+        for key, value in kwargs.items():
+            if hasattr(self.config, key):
+                setattr(self.config, key, value)
+        save_config(self.config)
+        self.manager.library_dir = self.library_dir
+        self.manager.layout = self.library_layout
+        self.mpris.library_dir = self.library_dir
+        if "confirm_delete" in kwargs:
+            self.skip_delete_confirm = not self.config.confirm_delete
+        page = self.navview.get_visible_page()
+        if isinstance(page, EpisodePage):
+            page.refresh_download_states()
+        if self.view_stack.get_visible_child_name() == "library":
+            self.library.refresh()
+
+    def _on_open_preferences(self, _btn):
+        PreferencesDialog(self).present(self)
 
     def _on_close_request(self, *_):
         self.mpris.stop()

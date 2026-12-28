@@ -147,7 +147,7 @@ class AnimepaheBackend(Backend):
             self._entry_min[anime.title] = min(nums)
         return episodes
 
-    def download(self, anime, episode, dest_dir, on_progress=None, on_proc=None):
+    def download(self, anime, episode, dest_dir, on_progress=None, on_proc=None, layout="jellyfin"):
         cf, ua = self._ensure_clearance()
         write_config(CONFIG_PATH, cf, ua)
         proc = subprocess.Popen(
@@ -195,7 +195,7 @@ class AnimepaheBackend(Backend):
             )
         produced = max(matches, key=lambda p: p.stat().st_mtime)
 
-        final = self.library_path(anime, episode, dest_dir)
+        final = self.library_path(anime, episode, dest_dir, layout=layout)
         final.parent.mkdir(parents=True, exist_ok=True)
 
         source_folder = produced.parent
@@ -215,18 +215,19 @@ class AnimepaheBackend(Backend):
         except Exception:
             pass
 
-    def library_root(self, anime, dest_dir):
-        return library.library_root(anime.title, dest_dir)
+    def library_root(self, anime, dest_dir, layout="jellyfin"):
+        return library.library_root(anime.title, dest_dir, layout=layout)
 
     def _season_episode_number(self, anime, episode, m):
         return library.season_episode_number(
             episode.number, m, entry_min=self._entry_min.get(anime.title)
         )
 
-    def library_path(self, anime, episode, dest_dir):
+    def library_path(self, anime, episode, dest_dir, layout="jellyfin"):
         return library.library_path(
             anime.title,
             episode.number,
             dest_dir,
             entry_min=self._entry_min.get(anime.title),
+            layout=layout,
         )

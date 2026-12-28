@@ -14,7 +14,7 @@ from curl_cffi import requests
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, GObject, Gtk, Pango
 
 from ..downloads import Status
-from ..library import LIBRARY_DIR, write_sidecar
+from ..library import write_sidecar
 from ..synopsis_fading import SynopsisFading
 from .picker_page import PickerPage
 from .widgets import (
@@ -340,12 +340,20 @@ class EpisodePage(Adw.NavigationPage):
             yield row
             row = row.get_next_sibling()
 
+    def _ep_path(self, ep):
+        return self.window.backend.library_path(
+            self.anime,
+            ep,
+            self.window.library_dir,
+            layout=self.window.library_layout,
+        )
+
     def _on_download(self, _btn):
         selected = [row._episode for row in self._rows() if row._check.get_active()]
         if not selected:
             self.window.toasts.add_toast(Adw.Toast(title="Select at least one episode."))
             return
-        season_dir = self.window.backend.library_path(self.anime, selected[0], LIBRARY_DIR).parent
+        season_dir = self._ep_path(selected[0]).parent
         season_dir.mkdir(parents=True, exist_ok=True)
         write_sidecar(season_dir, self.info)
         for ep in selected:
@@ -364,9 +372,15 @@ class EpisodePage(Adw.NavigationPage):
         return Gtk.PopoverMenu.new_from_model(menu)
 
     def _play_episode(self, ep):
-        path = self.window.backend.library_path(self.anime, ep, LIBRARY_DIR)
+        path = self._ep_path(ep)
         start_sec = self.window.watch_store.resume_position(path)
-        play_file(path, start_sec=start_sec)
+        cfg = self.window.config
+        play_file(
+            path,
+            start_sec=start_sec,
+            player_mode=cfg.player_mode,
+            player_command=cfg.player_command,
+        )
 
     def _act_play(self, _action, param):
         number = param.get_string()
@@ -380,15 +394,13 @@ class EpisodePage(Adw.NavigationPage):
     def _act_mark_watched(self, _action, param):
         ep = self._episode_by_number(param.get_string())
         if ep is not None:
-            path = self.window.backend.library_path(self.anime, ep, LIBRARY_DIR)
-            self.window.watch_store.set_watched(path, True)
+            self.window.watch_store.set_watched(self._ep_path(ep), True)
             self.refresh_download_states()
 
     def _act_mark_unwatched(self, _action, param):
         ep = self._episode_by_number(param.get_string())
         if ep is not None:
-            path = self.window.backend.library_path(self.anime, ep, LIBRARY_DIR)
-            self.window.watch_store.set_watched(path, False)
+            self.window.watch_store.set_watched(self._ep_path(ep), False)
             self.refresh_download_states()
 
     def _act_redownload(self, _action, param):
@@ -491,7 +503,7 @@ class EpisodePage(Adw.NavigationPage):
         numbers = set()
         for row in self._rows():
             ep = row._episode
-            if self.window.backend.library_path(self.anime, ep, LIBRARY_DIR).exists():
+            if self._ep_path(ep).exists():
                 numbers.add(ep.number)
         return numbers
 
@@ -507,7 +519,7 @@ class EpisodePage(Adw.NavigationPage):
             watched = False
             resume_sec = 0.0
             if is_dl and watch_store is not None:
-                ep_path = self.window.backend.library_path(self.anime, ep, LIBRARY_DIR)
+                ep_path = self._ep_path(ep)
                 watched = watch_store.is_watched(ep_path)
                 resume_sec = watch_store.resume_position(ep_path)
 
@@ -547,7 +559,7 @@ class EpisodePage(Adw.NavigationPage):
                 row._menu_state = menu_state
 
     def _confirm_delete(self, ep):
-        if self.window.skip_delete_confirm:
+        if self.window.skip_delete_confirm or not self.window.config.confirm_delete:
             self._do_delete(ep)
             return
 
@@ -574,7 +586,7 @@ class EpisodePage(Adw.NavigationPage):
         self._do_delete(ep)
 
     def _do_delete(self, ep):
-        path = self.window.backend.library_path(self.anime, ep, LIBRARY_DIR)
+        path = self._ep_path(ep)
         try:
             Gio.File.new_for_path(str(path)).trash(None)
         except GLib.Error:

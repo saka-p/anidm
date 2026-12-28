@@ -2,6 +2,7 @@
 
 import math
 import re
+import shlex
 import subprocess
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -52,8 +53,24 @@ def format_timestamp(seconds):
     return f"{minutes}:{secs:02d}"
 
 
-def play_file(path, start_sec=0.0):
+def play_file(path, start_sec=0.0, player_mode="default", player_command=""):
     file_path = Path(path)
+    if player_mode == "custom" and (player_command or "").strip():
+        try:
+            cmd = shlex.split(player_command.strip())
+            if cmd:
+                exe = Path(cmd[0]).name
+                if start_sec and start_sec >= 5.0:
+                    if exe == "mpv" and not any(a.startswith("--start=") for a in cmd[1:]):
+                        cmd.append(f"--start={int(start_sec)}")
+                    elif exe == "vlc" and not any(a.startswith("--start-time=") for a in cmd[1:]):
+                        cmd.append(f"--start-time={int(start_sec)}")
+                cmd.append(str(file_path))
+                subprocess.Popen(cmd, start_new_session=True)
+                return
+        except Exception:
+            pass
+
     if start_sec and start_sec >= 5.0:
         try:
             app = Gio.AppInfo.get_default_for_type("video/mp4", False)

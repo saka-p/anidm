@@ -47,9 +47,11 @@ def season_episode_number(episode_number, meta_entry, entry_min=None):
     return n - entry_min + (meta_entry.get("ep_base", 1) or 1)
 
 
-def library_root(anime_title, dest_dir=LIBRARY_DIR, meta_entry=None):
+def library_root(anime_title, dest_dir=LIBRARY_DIR, meta_entry=None, layout="jellyfin"):
     m = meta.get_by_title(anime_title) if meta_entry is None else meta_entry
     dest = Path(dest_dir)
+    if layout == "flat":
+        return dest / safe_name(anime_title)
     if (m.get("type") or "").lower() == "movie":
         safe = safe_name(anime_title)
         name = f"{safe} ({m['year']})" if m.get("year") else safe
@@ -67,9 +69,15 @@ def library_path(
     dest_dir=LIBRARY_DIR,
     entry_min=None,
     meta_entry=None,
+    layout="jellyfin",
 ):
     m = meta.get_by_title(anime_title) if meta_entry is None else meta_entry
-    root = library_root(anime_title, dest_dir, meta_entry=m)
+    root = library_root(anime_title, dest_dir, meta_entry=m, layout=layout)
+    if layout == "flat":
+        if (m.get("type") or "").lower() == "movie":
+            return root / f"{root.name}.mp4"
+        num = season_episode_number(episode_number, m, entry_min=entry_min)
+        return root / f"{root.name} - {ep_tag(num)}.mp4"
     if (m.get("type") or "").lower() == "movie":
         return root / f"{root.name}.mp4"
     if m.get("tmdb_id") and m.get("season") is not None:
@@ -119,8 +127,8 @@ def info_from_meta(m, title):
     )
 
 
-def scan_library(library_dir=LIBRARY_DIR):
-    """Scan Movies/ and Shows/*/Season */ for downloaded media.
+def scan_library(library_dir=LIBRARY_DIR, layout="jellyfin"):
+    """Scan downloaded media in either Jellyfin or flat layout.
 
     Missing sidecars fall back to read-only metadata lookups and are never
     written to disk.
@@ -128,6 +136,19 @@ def scan_library(library_dir=LIBRARY_DIR):
     lib = Path(library_dir)
     results = []
     if not lib.is_dir():
+        return results
+
+    if layout == "flat":
+        for folder in sorted(lib.iterdir()):
+            if not folder.is_dir() or folder.name in ("Movies", "Shows"):
+                continue
+            count = len(list(folder.glob("*.mp4")))
+            if not count:
+                continue
+            info = read_sidecar(folder)
+            if info is None:
+                info = info_from_meta(meta.get_by_title(folder.name), folder.name)
+            results.append((folder.name, folder, count, info))
         return results
 
     movies = lib / "Movies"

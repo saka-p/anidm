@@ -25,9 +25,10 @@ class DownloadJob:
 
 
 class DownloadManager:
-    def __init__(self, backend, library_dir, on_change=None):
+    def __init__(self, backend, library_dir, on_change=None, layout="jellyfin"):
         self.backend = backend
         self.library_dir = library_dir
+        self.layout = layout
         self.on_change = on_change
         self._jobs = []
         self._lock = threading.Lock()
@@ -121,10 +122,18 @@ class DownloadManager:
 
             error = None
             try:
-                self.backend.download(job.anime, job.episode,
-                                      str(self.library_dir),
-                                      on_progress=on_progress,
-                                      on_proc=self._set_current_proc)
+                kwargs = {
+                    "on_progress": on_progress,
+                    "on_proc": self._set_current_proc,
+                }
+                if self.layout != "jellyfin":
+                    kwargs["layout"] = self.layout
+                self.backend.download(
+                    job.anime,
+                    job.episode,
+                    str(self.library_dir),
+                    **kwargs,
+                )
             except Exception as e:
                 error = e
                 import sys, traceback

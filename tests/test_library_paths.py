@@ -123,6 +123,36 @@ class TestLibraryPaths(unittest.TestCase):
             self.assertFalse((movie_dir / library.SIDECAR_NAME).exists())
             self.assertFalse((season_dir / library.SIDECAR_NAME).exists())
 
+    def test_flat_layout_paths_and_scan(self):
+        anime = Anime(slug="f1", title="Frieren", episodes=28, year=2023)
+        self.backend._entry_min[anime.title] = 1
+        ep = Episode(number=3, session="e3", duration="24:00", audio="jpn")
+        with mock.patch("anidm.library.meta.get_by_title", return_value={"type": "TV", "tmdb_id": 209867, "season": 1}):
+            path = self.backend.library_path(anime, ep, "/lib", layout="flat")
+        self.assertEqual(path, Path("/lib/Frieren/Frieren - E03.mp4"))
+
+        movie = Anime(slug="m1", title="Akira", episodes=1, year=1988)
+        with mock.patch("anidm.library.meta.get_by_title", return_value={"type": "Movie", "year": 1988}):
+            mpath = self.backend.library_path(movie, ep, "/lib", layout="flat")
+        self.assertEqual(mpath, Path("/lib/Akira/Akira.mp4"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Shows" / "Ignored" / "Season 01").mkdir(parents=True)
+            show_dir = root / "Frieren"
+            show_dir.mkdir()
+            (show_dir / "Frieren - E01.mp4").write_bytes(b"")
+            (show_dir / "Frieren - E02.mp4").write_bytes(b"")
+            with mock.patch("anidm.library.meta.get_by_title", return_value={"title": "Frieren"}):
+                scanned = library.scan_library(root, layout="flat")
+            self.assertEqual(len(scanned), 1)
+            name, folder, count, info = scanned[0]
+            self.assertEqual(name, "Frieren")
+            self.assertEqual(folder, show_dir)
+            self.assertEqual(count, 2)
+            self.assertEqual(info.title, "Frieren")
+            self.assertFalse((show_dir / library.SIDECAR_NAME).exists())
+
 
 if __name__ == "__main__":
     unittest.main()

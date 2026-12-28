@@ -7,7 +7,7 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Adw, Gtk, Pango
 
-from ..library import LIBRARY_DIR, scan_library
+from ..library import scan_library
 from ..metadata.anilist import AnimeInfo
 from .episode_page import EpisodePage
 from .widgets import COVER_H, COVER_W
@@ -61,7 +61,7 @@ class LibraryView(Gtk.Box):
             self.flowbox.insert(self._make_tile(name, path, count, info), -1)
 
     def _scan(self):
-        return scan_library(LIBRARY_DIR)
+        return scan_library(self.window.library_dir, layout=self.window.library_layout)
 
     def _make_tile(self, name, path, count, info):
         cover_wrap = Gtk.Box()
