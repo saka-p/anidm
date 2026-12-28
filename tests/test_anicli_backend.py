@@ -65,6 +65,47 @@ class TestAniCliBackend(unittest.TestCase):
         self.assertIsNone(dub_sources[0]["sub_url"])
         self.assertEqual(dub_sources[0]["origin"], "https://ref.example")
         self.assertFalse(AniCliBackend.needs_flaresolverr)
+        self.assertTrue(AniCliBackend.supports_streaming)
+
+    def test_build_stream_command_mpv_vlc_and_custom(self):
+        from anidm.ui.widgets import build_stream_command
+
+        info = {
+            "url": "https://cdn.example/master.m3u8",
+            "referer": "https://ref.example/",
+            "origin": "https://ref.example",
+            "sub_url": "https://cdn.example/en.vtt",
+            "format": "hls",
+            "title": "Frieren · Episode 1",
+        }
+        mpv_cmd = build_stream_command(
+            info, which_fn=lambda name: "/usr/bin/mpv" if name == "mpv" else None
+        )
+        self.assertEqual(mpv_cmd[0], "/usr/bin/mpv")
+        self.assertIn("--referrer=https://ref.example/", mpv_cmd)
+        self.assertIn("--http-header-fields=Origin: https://ref.example", mpv_cmd)
+        self.assertIn("--sub-file=https://cdn.example/en.vtt", mpv_cmd)
+        self.assertNotIn("--demuxer-lavf-format=hls", mpv_cmd)
+        self.assertEqual(mpv_cmd[-1], "https://cdn.example/master.m3u8")
+
+        no_sub = dict(info, sub_url=None)
+        mpv_hls = build_stream_command(
+            no_sub, which_fn=lambda name: "/usr/bin/mpv" if name == "mpv" else None
+        )
+        self.assertIn("--demuxer-lavf-format=hls", mpv_hls)
+
+        vlc_cmd = build_stream_command(
+            info, which_fn=lambda name: "/usr/bin/vlc" if name == "vlc" else None
+        )
+        self.assertEqual(vlc_cmd[0], "/usr/bin/vlc")
+        self.assertIn("--http-referrer=https://ref.example/", vlc_cmd)
+        self.assertIn("--input-slave=https://cdn.example/en.vtt", vlc_cmd)
+
+        custom_cmd = build_stream_command(
+            info, player_mode="custom", player_command="mpv --fullscreen"
+        )
+        self.assertEqual(custom_cmd[:2], ["mpv", "--fullscreen"])
+        self.assertEqual(custom_cmd[-1], "https://cdn.example/master.m3u8")
 
 
 if __name__ == "__main__":

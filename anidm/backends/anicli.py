@@ -194,6 +194,7 @@ class AniCliBackend(Backend):
     name = "ani-cli"
     needs_flaresolverr = False
     supports_catalog = False
+    supports_streaming = True
 
     def _get(self, url, params=None, headers=None, timeout=20):
         resp = requests.get(
@@ -237,6 +238,42 @@ class AniCliBackend(Backend):
                 f"No playable sources found on miruro.cx for episode {episode.number}."
             )
         return sources
+
+    def _is_source_reachable(self, src):
+        headers = {}
+        if src.get("referer"):
+            headers["Referer"] = src["referer"]
+        if src.get("origin"):
+            headers["Origin"] = src["origin"]
+        try:
+            resp = requests.get(
+                src["url"],
+                headers=headers,
+                impersonate="chrome",
+                timeout=8,
+            )
+            if resp.status_code not in (200, 206):
+                return False
+            if (src.get("format") or "").lower() == "hls":
+                return "#EXTM3U" in resp.text
+            return True
+        except Exception:
+            return False
+
+    def _ordered_working_sources(self, sources):
+        working = [s for s in sources if self._is_source_reachable(s)]
+        return working
+
+    def resolve_stream(self, anime, episode, audio="jpn"):
+        sources = self._resolve_sources(anime, episode, audio=audio)
+        for src in sources:
+            if self._is_source_reachable(src):
+                chosen = dict(src)
+                chosen["title"] = f"{anime.title} · Episode {episode.number}"
+                return chosen
+        raise RuntimeError(
+            f"All {len(sources)} miruro.cx mirrors failed for episode {episode.number}."
+        )
 
     def _mux_subtitles(self, mp4_path, sub_url, referer, origin):
         if not sub_url:
@@ -310,6 +347,8 @@ class AniCliBackend(Backend):
 
         last_error = None
         for src in sources:
+            if not self._is_source_reachable(src):
+                continue
             tmp_out.unlink(missing_ok=True)
             cmd = [
                 "yt-dlp",

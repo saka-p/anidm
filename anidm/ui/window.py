@@ -529,7 +529,10 @@ class AniDmWindow(Adw.ApplicationWindow):
             self.skip_delete_confirm = not self.config.confirm_delete
         page = self.navview.get_visible_page()
         if isinstance(page, EpisodePage):
-            page.refresh_download_states()
+            if "backend" in kwargs:
+                page.reload_for_backend()
+            else:
+                page.refresh_download_states()
         if self.view_stack.get_visible_child_name() == "library":
             self.library.refresh()
 

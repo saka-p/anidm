@@ -3,6 +3,7 @@
 import math
 import re
 import shlex
+import shutil
 import subprocess
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -12,6 +13,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
+gi.require_version("GdkPixbuf", "2.0")
 
 from gi.repository import GdkPixbuf, Gio, Gtk
 
@@ -90,6 +92,68 @@ def play_file(path, start_sec=0.0, player_mode="default", player_command=""):
         except Exception:
             pass
     Gio.AppInfo.launch_default_for_uri(file_path.as_uri(), None)
+
+
+def build_stream_command(
+    stream_info,
+    player_mode="default",
+    player_command="",
+    which_fn=shutil.which,
+):
+    """Build an argv list to stream an HLS/direct URL in mpv, vlc, or a custom player."""
+    url = stream_info.get("url") or ""
+    if not url:
+        raise ValueError("stream_info is missing a stream url")
+
+    referer = stream_info.get("referer") or ""
+    origin = stream_info.get("origin") or ""
+    sub_url = stream_info.get("sub_url") or ""
+    title = stream_info.get("title") or ""
+    is_hls = (stream_info.get("format") or "").lower() == "hls"
+
+    if player_mode == "custom" and (player_command or "").strip():
+        cmd = shlex.split(player_command.strip())
+    else:
+        exe = which_fn("mpv") or which_fn("vlc")
+        if not exe:
+            return None
+        cmd = [exe]
+
+    exe_name = Path(cmd[0]).name.lower()
+    if "mpv" in exe_name:
+        if title:
+            cmd.append(f"--force-media-title={title}")
+        if referer:
+            cmd.append(f"--referrer={referer}")
+        if origin:
+            cmd.append(f"--http-header-fields=Origin: {origin}")
+        if sub_url:
+            cmd.append(f"--sub-file={sub_url}")
+        elif is_hls:
+            cmd.append("--demuxer-lavf-format=hls")
+    elif "vlc" in exe_name:
+        if title:
+            cmd.append(f"--meta-title={title}")
+        if referer:
+            cmd.append(f"--http-referrer={referer}")
+        if sub_url:
+            cmd.append(f"--input-slave={sub_url}")
+
+    cmd.append(url)
+    return cmd
+
+
+def stream_media(stream_info, player_mode="default", player_command=""):
+    """Launch an external media player to stream stream_info."""
+    cmd = build_stream_command(
+        stream_info,
+        player_mode=player_mode,
+        player_command=player_command,
+    )
+    if cmd:
+        subprocess.Popen(cmd, start_new_session=True)
+        return
+    Gio.AppInfo.launch_default_for_uri(stream_info["url"], None)
 
 
 class ProgressRing(Gtk.DrawingArea):

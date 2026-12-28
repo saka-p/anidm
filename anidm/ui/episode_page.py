@@ -23,6 +23,7 @@ from .widgets import (
     norm_title,
     play_file,
     scale_crop,
+    stream_media,
     title_similarity,
 )
 
@@ -460,8 +461,51 @@ class EpisodePage(Adw.NavigationPage):
         if ep is not None:
             self._play_episode(ep)
 
-    def _on_row_play(self, _btn, ep):
-        self._play_episode(ep)
+    def _on_row_play(self, btn, ep):
+        if self._ep_path(ep).exists():
+            self._play_episode(ep)
+            return
+        if getattr(self.window.backend, "supports_streaming", False):
+            self._stream_episode(ep, btn)
+
+    def _stream_episode(self, ep, btn):
+        if getattr(btn, "_streaming", False):
+            return
+        btn._streaming = True
+        btn.set_sensitive(False)
+        spinner = Gtk.Spinner()
+        spinner.start()
+        btn.set_child(spinner)
+        anime = self.anime
+        backend = self.window.backend
+        cfg = self.window.config
+
+        def worker():
+            try:
+                stream_info = backend.resolve_stream(
+                    anime, ep, audio=cfg.audio_default
+                )
+                stream_media(
+                    stream_info,
+                    player_mode=cfg.player_mode,
+                    player_command=cfg.player_command,
+                )
+            except Exception as e:
+                GLib.idle_add(self._on_stream_done, btn, ep, str(e))
+                return
+            GLib.idle_add(self._on_stream_done, btn, ep, None)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_stream_done(self, btn, ep, error):
+        btn._streaming = False
+        btn.set_sensitive(True)
+        btn.set_icon_name("media-playback-start-symbolic")
+        if error:
+            self.window.toasts.add_toast(
+                Adw.Toast(title=f"Stream failed for Ep {ep.number}: {error}")
+            )
+        return False
 
     def _act_mark_watched(self, _action, param):
         ep = self._episode_by_number(param.get_string())
@@ -496,6 +540,13 @@ class EpisodePage(Adw.NavigationPage):
 
     def _on_pick(self, _btn):
         self.window.navview.push(PickerPage(self.window, self.info, self))
+
+    def reload_for_backend(self):
+        self.anime = None
+        self.download_btn.set_sensitive(False)
+        self.list_spinner.set_visible(True)
+        self._clear_list()
+        threading.Thread(target=self._load, daemon=True).start()
 
     def load_from_anime(self, anime):
         self.anime = anime
@@ -616,14 +667,17 @@ class EpisodePage(Adw.NavigationPage):
                 sub_parts.append(f"Resume {format_timestamp(resume_sec)}")
             row.set_subtitle(" · ".join(sub_parts))
 
+            can_stream = getattr(self.window.backend, "supports_streaming", False)
             row._menu_btn.set_visible(
                 st in (Status.DOWNLOADING, Status.QUEUED) or is_dl
             )
-            row._play_btn.set_visible(is_dl)
+            row._play_btn.set_visible(is_dl or can_stream)
             if is_dl and resume_sec >= 5.0:
                 row._play_btn.set_tooltip_text(f"Resume from {format_timestamp(resume_sec)}")
-            else:
+            elif is_dl:
                 row._play_btn.set_tooltip_text("Play")
+            elif can_stream:
+                row._play_btn.set_tooltip_text(f"Stream via {self.window.backend.name}")
 
             menu_state = (is_dl, watched)
             if getattr(row, "_menu_state", None) != menu_state:

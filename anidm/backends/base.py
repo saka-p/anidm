@@ -28,6 +28,7 @@ class Backend(ABC):
     name: str = "backend"
     needs_flaresolverr: bool = False
     supports_catalog: bool = False
+    supports_streaming: bool = False
 
     def __init__(self):
         self._entry_min = {}
@@ -37,6 +38,10 @@ class Backend(ABC):
 
     def cleanup_temp(self):
         """Optional temp-file cleanup hook on startup."""
+
+    def resolve_stream(self, anime: Anime, episode: Episode, audio: str = "jpn") -> dict:
+        """Resolve a direct/HLS playable stream dict for external playback."""
+        raise NotImplementedError(f"{self.name} does not support streaming.")
 
     def library_root(self, anime, dest_dir, layout="jellyfin"):
         return library.library_root(anime.title, dest_dir, layout=layout)
