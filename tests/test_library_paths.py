@@ -1,9 +1,12 @@
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
+from anidm import library
 from anidm.backends.animepahe import AnimepaheBackend, _ep_tag, _safe, _season_for
 from anidm.backends.base import Anime, Episode
+from anidm.metadata.anilist import AnimeInfo
 
 
 class TestLibraryPaths(unittest.TestCase):
@@ -27,7 +30,7 @@ class TestLibraryPaths(unittest.TestCase):
         anime = Anime(slug="s1", title="Spirited Away", episodes=1, year=2001)
         ep = Episode(number=1, session="e1", duration="2:05:00", audio="jpn")
         fake_meta = {"type": "Movie", "year": 2001}
-        with mock.patch("anidm.backends.animepahe.meta.get_by_title", return_value=fake_meta):
+        with mock.patch("anidm.library.meta.get_by_title", return_value=fake_meta):
             path = self.backend.library_path(anime, ep, "/lib")
         self.assertEqual(
             path,
@@ -50,7 +53,7 @@ class TestLibraryPaths(unittest.TestCase):
             "base_title": "Re:ZERO",
             "ep_base": 14,
         }
-        with mock.patch("anidm.backends.animepahe.meta.get_by_title", return_value=fake_meta):
+        with mock.patch("anidm.library.meta.get_by_title", return_value=fake_meta):
             path = self.backend.library_path(anime, ep, "/lib")
         self.assertEqual(
             path,
@@ -62,12 +65,63 @@ class TestLibraryPaths(unittest.TestCase):
         self.backend._entry_min[anime.title] = 1
         ep = Episode(number=2, session="e2", duration="24:00", audio="jpn")
         fake_meta = {"type": "OVA"}
-        with mock.patch("anidm.backends.animepahe.meta.get_by_title", return_value=fake_meta):
+        with mock.patch("anidm.library.meta.get_by_title", return_value=fake_meta):
             path = self.backend.library_path(anime, ep, "/lib")
         self.assertEqual(
             path,
             Path("/lib/Shows/Original OVA/Season 00/Original OVA S00E02.mp4"),
         )
+
+    def test_scan_library_and_readonly_sidecar_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            movie_dir = root / "Movies" / "Akira (1988)"
+            movie_dir.mkdir(parents=True)
+            (movie_dir / "Akira (1988).mp4").write_bytes(b"")
+
+            season_dir = root / "Shows" / "Re:ZERO [tmdbid-65942]" / "Season 02"
+            season_dir.mkdir(parents=True)
+            (season_dir / "Re:ZERO S02E01.mp4").write_bytes(b"")
+            (season_dir / "Re:ZERO S02E02.mp4").write_bytes(b"")
+
+            sidecar_dir = root / "Shows" / "Frieren [tmdbid-209867]" / "Season 01"
+            sidecar_dir.mkdir(parents=True)
+            (sidecar_dir / "Frieren S01E01.mp4").write_bytes(b"")
+            saved_info = AnimeInfo(
+                anilist_id=154587,
+                title="Frieren",
+                romaji="Sousou no Frieren",
+                english="Frieren",
+                year=2023,
+                season="FALL",
+                episodes=28,
+                score=91,
+                genres=["Adventure"],
+                cover_url="https://example.com/frieren.jpg",
+                cover_url_large="https://example.com/frieren.jpg",
+                format="TV",
+                description="desc",
+            )
+            library.write_sidecar(sidecar_dir, saved_info)
+
+            with (
+                mock.patch("anidm.library.meta.get_by_title", return_value={"title": "Akira", "year": 1988}),
+                mock.patch("anidm.library.meta.get_by_tmdb_season", return_value={"title": "Re:ZERO Season 2", "anilist_id": 108632}),
+            ):
+                results = library.scan_library(root)
+
+            self.assertEqual(len(results), 3)
+            by_path = {p: (name, count, info) for name, p, count, info in results}
+            self.assertEqual(by_path[movie_dir][1], 1)
+            self.assertEqual(by_path[movie_dir][2].title, "Akira")
+            self.assertEqual(by_path[season_dir][1], 2)
+            self.assertEqual(by_path[season_dir][2].title, "Re:ZERO Season 2")
+            self.assertEqual(by_path[sidecar_dir][1], 1)
+            self.assertEqual(by_path[sidecar_dir][2].anilist_id, 154587)
+
+            # Fallback lookups must remain strictly read-only.
+            self.assertFalse((movie_dir / library.SIDECAR_NAME).exists())
+            self.assertFalse((season_dir / library.SIDECAR_NAME).exists())
 
 
 if __name__ == "__main__":

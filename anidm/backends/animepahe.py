@@ -2,7 +2,6 @@ import subprocess
 import urllib.parse
 import shutil
 import threading
-import re
 
 from pathlib import Path
 from curl_cffi import requests
@@ -10,32 +9,18 @@ from curl_cffi import requests
 from .base import Anime, Episode, Backend
 from ..clearance import fetch_clearance, refresh_config, load_clearance, save_clearance, write_config
 from .. import flaresolverr
-from .. import meta
+from .. import library
+from ..library import (
+    LIBRARY_DIR,
+    ep_tag as _ep_tag,
+    safe_name as _safe,
+    season_for as _season_for,
+)
 
 HOST = "https://animepahe.pw"
 SCRIPT_DIR = Path(__file__).resolve().parent.parent.parent / "vendor" / "animepahe-dl"
 SCRIPT = SCRIPT_DIR / "animepahe-dl.sh"
 CONFIG_PATH = SCRIPT_DIR / "config.json"
-LIBRARY_DIR = Path.home() / "Videos" / "ani-dm"
-
-
-def _safe(name):
-    cleaned = name.replace("/", "-").replace("\\", "-")
-    cleaned = re.sub(r"[\x00-\x1f]", "", cleaned)
-    return cleaned.strip().rstrip(".") or "Untitled"
-
-
-def _ep_tag(number):
-    try:
-        return f"E{int(number):02d}"
-    except (TypeError, ValueError):
-        return f"E{number}"
-
-
-def _season_for(mtype):
-    if (mtype or "").lower() in ("ova", "special", "music"):
-        return 0
-    return 1
 
 
 class AnimepaheBackend(Backend):
@@ -231,45 +216,17 @@ class AnimepaheBackend(Backend):
             pass
 
     def library_root(self, anime, dest_dir):
-        m = meta.get_by_title(anime.title)
-        dest = Path(dest_dir)
-        if (m.get("type") or "").lower() == "movie":
-            safe = _safe(anime.title)
-            name = f"{safe} ({m['year']})" if m.get("year") else safe
-            return dest / "Movies" / name
-        tmdb = m.get("tmdb_id")
-        if tmdb:
-            base = _safe(m.get("base_title") or anime.title)
-            return dest / "Shows" / f"{base} [tmdbid-{tmdb}]"
-        return dest / "Shows" / _safe(anime.title)
+        return library.library_root(anime.title, dest_dir)
 
     def _season_episode_number(self, anime, episode, m):
-        """Animepahe's (often absolute) episode number -> per-season number.
-
-        Anchored on the lowest episode number seen for this title, so it is
-        correct whether animepahe restarts each entry at 1 or counts absolutely,
-        and a folded cour continues via ep_base (Part 2 -> E14..).
-        """
-        try:
-            n = int(episode.number)
-        except (TypeError, ValueError):
-            return episode.number
-        base_min = self._entry_min.get(anime.title)
-        if base_min is None:
-            return episode.number
-        return n - base_min + (m.get("ep_base", 1) or 1)
+        return library.season_episode_number(
+            episode.number, m, entry_min=self._entry_min.get(anime.title)
+        )
 
     def library_path(self, anime, episode, dest_dir):
-        m = meta.get_by_title(anime.title)
-        root = self.library_root(anime, dest_dir)
-        if (m.get("type") or "").lower() == "movie":
-            return root / f"{root.name}.mp4"
-        if m.get("tmdb_id") and m.get("season") is not None:
-            season = m["season"]
-            base = _safe(m.get("base_title") or anime.title)
-        else:
-            season = _season_for(m.get("type"))
-            base = _safe(anime.title)
-        num = self._season_episode_number(anime, episode, m)
-        return (root / f"Season {season:02d}"
-                / f"{base} S{season:02d}{_ep_tag(num)}.mp4")
+        return library.library_path(
+            anime.title,
+            episode.number,
+            dest_dir,
+            entry_min=self._entry_min.get(anime.title),
+        )

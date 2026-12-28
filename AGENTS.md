@@ -10,10 +10,11 @@ Shared engineering guide for AI agents maintaining `anidm` (GTK4/libadwaita anim
 
 ## Architecture Map
 
-- `anidm/gui.py`: GTK4/Adw UI (`AniDmApp`, `AniDmWindow`, `LibraryView`, `EpisodePage`, `PickerPage`, `ProgressRing`, sidecar helpers).
+- `anidm/gui.py`: GTK4/Adw UI (`AniDmApp`, `AniDmWindow`, `LibraryView`, `EpisodePage`, `PickerPage`, `ProgressRing`).
+- `anidm/library.py`: Single source of truth for library paths (`library_root`, `library_path`, `season_episode_number`), `.anidm.json` sidecar read/write, and read-only `scan_library()`.
 - `anidm/synopsis_fading.py`: Custom GTK widget for fading/expanding synopsis text.
 - `anidm/backends/base.py`: `Backend` ABC and `Anime` / `Episode` dataclasses (the swappable-source seam).
-- `anidm/backends/animepahe.py`: Animepahe search, episode listing, download invocation, clearance reuse, and current `library_root` / `library_path` logic.
+- `anidm/backends/animepahe.py`: Animepahe search, episode listing, download invocation, and clearance reuse (delegates library paths to `anidm/library.py`).
 - `anidm/downloads.py`: `DownloadManager` threaded worker queue, pause/resume/stop (SIGTERM process group), progress updates, error draining.
 - `anidm/catalog.py`: Local animepahe catalog cache (`~/.cache/ani-dm/catalog.json`, 24h TTL) for fast, cookie-free search.
 - `anidm/meta.py`: Indexes baked `anidm/data/metadata.json` by session slug and normalized title (`_norm` intentionally keeps `?`), plus `get_by_tmdb_season()`.
@@ -27,7 +28,7 @@ Shared engineering guide for AI agents maintaining `anidm` (GTK4/libadwaita anim
 
 ## Non-Negotiable Invariants
 
-1. **Single source of truth for library layout:** Only `library_root()`, `library_path()`, and `LibraryView._scan()` (or a dedicated `anidm/library.py` once extracted) may construct or assume the `Movies/` and `Shows/<base_title> [tmdbid-<N>]/Season 0X/` layout. Do not scatter path logic elsewhere.
+1. **Single source of truth for library layout:** Only `anidm/library.py` (`library_root`, `library_path`, `scan_library`) may construct or assume the `Movies/` and `Shows/<base_title> [tmdbid-<N>]/Season 0X/` layout. Do not scatter path logic elsewhere.
 2. **Swappable download source:** Keep source-specific behavior behind `Backend` (`anidm/backends/base.py`). Avoid coupling new GUI features directly to `AnimepaheBackend` internals.
 3. **Cloudflare fingerprint binding:** `cf_clearance` minted by FlareSolverr is bound to IP, User-Agent, and Chrome's TLS fingerprint. All requests to animepahe must impersonate Chrome (`curl_cffi` with `impersonate="chrome"`, `cf_curl.py`, `yt-dlp --impersonate chrome`).
 4. **Reuse cached clearance on download:** `download()` must reuse the cached `cf_clearance` via `_ensure_clearance()` + `write_config()`, never force-mint a fresh cookie per download (FlareSolverr has intermittent 500s).

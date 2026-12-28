@@ -4,9 +4,7 @@ import re
 import html
 import math
 import cairo
-import json
 import hashlib
-import dataclasses
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
@@ -19,10 +17,18 @@ from curl_cffi import requests
 
 from . import flaresolverr
 from .metadata.anilist import AniListClient, AnimeInfo
-from .backends.animepahe import AnimepaheBackend, LIBRARY_DIR
+from .backends.animepahe import AnimepaheBackend
 from .backends.base import Anime
 from . import catalog
 from . import meta
+from .library import (
+    LIBRARY_DIR,
+    SIDECAR_NAME,
+    info_from_meta,
+    read_sidecar,
+    scan_library,
+    write_sidecar,
+)
 from .synopsis_fading import SynopsisFading
 from .downloads import DownloadManager, Status
 
@@ -37,40 +43,6 @@ def _norm(s):
 
 def _similar(a, b):
     return SequenceMatcher(None, _norm(a), _norm(b)).ratio()
-
-
-SIDECAR_NAME = ".anidm.json"
-
-
-def write_sidecar(folder, info):
-    try:
-        data = dataclasses.asdict(info)
-        (Path(folder) / SIDECAR_NAME).write_text(json.dumps(data, indent=2))
-    except Exception:
-        pass
-
-
-def read_sidecar(folder):
-    try:
-        data = json.loads((Path(folder) / SIDECAR_NAME).read_text())
-        return AnimeInfo(**data)
-    except Exception:
-        return None
-
-
-def info_from_meta(m, title):
-    if not m:
-        return None
-    name = m.get("title") or title
-    return AnimeInfo(
-        anilist_id=m.get("anilist_id"),
-        title=name, romaji=name, english=name,
-        year=m.get("year"), season=None,
-        episodes=m.get("episodes"), score=m.get("score"),
-        genres=m.get("genres") or [],
-        cover_url=m.get("cover_url"), cover_url_large=m.get("cover_url"),
-        format=m.get("type"), description=m.get("synopsis"),
-    )
 
 
 def play_file(path):
@@ -151,47 +123,7 @@ class LibraryView(Gtk.Box):                                      # ← new class
             self.flowbox.insert(self._make_tile(name, path, count, info), -1)
 
     def _scan(self):
-        results = []
-        if not LIBRARY_DIR.is_dir():
-            return results
-
-        movies = LIBRARY_DIR / "Movies"
-        if movies.is_dir():
-            for folder in sorted(movies.iterdir()):
-                if not folder.is_dir():
-                    continue
-                count = len(list(folder.glob("*.mp4")))
-                if count:
-                    info = read_sidecar(folder)
-                    if info is None:
-                        title = re.sub(r"\s*\(\d{4}\)$", "", folder.name)
-                        info = info_from_meta(meta.get_by_title(title), title)
-                    results.append((folder.name, folder, count, info))
-
-        shows = LIBRARY_DIR / "Shows"
-        if shows.is_dir():
-            for show in sorted(shows.iterdir()):
-                if not show.is_dir():
-                    continue
-                base = re.sub(r"\s*\[tmdbid-\d+\]$", "", show.name)
-                tmdb_m = re.search(r"\[tmdbid-(\d+)\]", show.name)
-                tmdb_id = int(tmdb_m.group(1)) if tmdb_m else None
-                for season in sorted(show.iterdir()):
-                    if not season.is_dir() or not season.name.startswith("Season "):
-                        continue
-                    count = len(list(season.glob("*.mp4")))
-                    if not count:
-                        continue
-                    info = read_sidecar(season) or read_sidecar(show)
-                    if info is None:
-                        num_m = re.search(r"(\d+)", season.name)
-                        num = int(num_m.group(1)) if num_m else None
-                        m = meta.get_by_tmdb_season(tmdb_id, num) or meta.get_by_title(base)
-                        info = info_from_meta(m, base)
-                    fallback = f"{base} ({season.name})"
-                    results.append((fallback, season, count, info))
-
-        return results
+        return scan_library(LIBRARY_DIR)
 
     def _make_tile(self, name, path, count, info):
         cover_wrap = Gtk.Box()

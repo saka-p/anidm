@@ -20,7 +20,7 @@ Goal: Fix known bugs from the codebase audit and create clean seams before build
   - Prune popped `EpisodePage` buttons from `self._queue_btns` to avoid leaking widget references.
   - Handle non-integer episode numbers (e.g. `12.5`) safely in `_act_redownload` / `_act_delete` / `_act_play` instead of `int(...)`.
   - Fall back to URL MD5 hash in `_load_cover` and `_load_detail_cover` when `info.anilist_id` is `None`. (Good for DeepSeek)
-- [ ] **0.4 Extract `anidm/library.py`:** Move `LIBRARY_DIR`, `library_root`, `library_path`, `_season_episode_number`, sidecar read/write, and `scan_library()` out of `animepahe.py` and `gui.py` into one module. Keeps the 3-function single source of truth while decoupling storage layout from `AnimepaheBackend`. (Lead)
+- [x] **0.4 Extract `anidm/library.py`:** Move `LIBRARY_DIR`, `library_root`, `library_path`, `_season_episode_number`, sidecar read/write, and `scan_library()` out of `animepahe.py` and `gui.py` into one module. Keeps the 3-function single source of truth while decoupling storage layout from `AnimepaheBackend`. (Lead)
 - [ ] **0.5 Split `anidm/gui.py` into `anidm/ui/`:** Separate `window.py`, `library_view.py`, `episode_page.py`, `picker_page.py`, `widgets.py` (`ProgressRing`, `SynopsisFading`). Keeps `python3 -m anidm.gui` working as entrypoint. (Lead + DeepSeek)
 - [ ] **0.6 Repo hygiene (ask user first):** Clean up or `.gitignore` untracked `vendor/animepahe-dl/anime.list` and temp download folders; archive or remove superseded migration scripts (`migrate_library.py`, `migrate_grouped.py`, `reseason_grouped.py`) and ad hoc root `test_*.py` scripts.
 
