@@ -50,8 +50,8 @@ Goal: Let the user configure library layout, paths, and playback/download defaul
 
 Goal: Navigate cleanly between seasons/sequels/prequels inside `EpisodePage`.
 
-- [ ] **3.1 Relations fetch & cache (`anidm/metadata/anilist.py`):** Lazy GraphQL query for `relations` (`PREQUEL`, `SEQUEL`, `SIDE_STORY`, `PARENT`) on `EpisodePage` open, cached under `~/.cache/ani-dm/relations/`. (Good for DeepSeek)
-- [ ] **3.2 Season switcher UI in `EpisodePage`:** Show linked seasons/sequels for one-click navigation without returning to search. (Lead + DeepSeek)
+- [x] **3.1 Relations fetch & cache (`anidm/metadata/anilist.py`):** Lazy GraphQL query for `relations` (`PREQUEL`, `SEQUEL`, `SIDE_STORY`, `PARENT`) on `EpisodePage` open, cached under `~/.cache/ani-dm/relations/`. (Good for DeepSeek)
+- [x] **3.2 Season switcher UI in `EpisodePage`:** Show linked seasons/sequels for one-click navigation without returning to search. (Lead + DeepSeek)
 
 ---
 

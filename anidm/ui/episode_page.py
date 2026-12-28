@@ -158,6 +158,21 @@ class EpisodePage(Adw.NavigationPage):
             GObject.BindingFlags.SYNC_CREATE,
         )
 
+        rel_heading = Gtk.Label(label="Related Seasons", xalign=0)
+        rel_heading.add_css_class("dim-label")
+        rel_heading.add_css_class("caption")
+
+        self.relations_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        rel_scroller = Gtk.ScrolledWindow()
+        rel_scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        rel_scroller.set_child(self.relations_row)
+
+        self.relations_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.relations_box.set_margin_top(6)
+        self.relations_box.append(rel_heading)
+        self.relations_box.append(rel_scroller)
+        self.relations_box.set_visible(False)
+
         self.list_spinner = Adw.Spinner()
         self.list_spinner.set_size_request(32, 32)
         self.list_spinner.set_halign(Gtk.Align.CENTER)
@@ -179,6 +194,7 @@ class EpisodePage(Adw.NavigationPage):
         content.append(detail_row)
         content.append(self.synopsis)
         content.append(self.more_btn)
+        content.append(self.relations_box)
         content.append(self.list_divider)
         content.append(self.list_spinner)
         content.append(self.listbox)
@@ -205,6 +221,56 @@ class EpisodePage(Adw.NavigationPage):
         else:
             threading.Thread(target=self._load, daemon=True).start()
         threading.Thread(target=self._load_detail_cover, daemon=True).start()
+        if info.anilist_id:
+            threading.Thread(target=self._load_relations, daemon=True).start()
+
+    def _load_relations(self):
+        try:
+            items = self.window.anilist.get_relations(self.info.anilist_id)
+        except Exception:
+            return
+        if items:
+            GLib.idle_add(self._show_relations, items)
+
+    @staticmethod
+    def _relation_badge(relation_type):
+        return {
+            "PREQUEL": "← Prequel",
+            "SEQUEL": "Sequel →",
+            "PARENT": "Parent",
+            "SIDE_STORY": "Side Story",
+        }.get(relation_type, relation_type.replace("_", " ").title())
+
+    def _show_relations(self, items):
+        child = self.relations_row.get_first_child()
+        while child is not None:
+            self.relations_row.remove(child)
+            child = self.relations_row.get_first_child()
+
+        for rel in items:
+            badge = self._relation_badge(rel.relation_type)
+            title = rel.info.title or rel.info.romaji or ""
+            label_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            badge_lbl = Gtk.Label(label=badge, xalign=0)
+            badge_lbl.add_css_class("caption")
+            badge_lbl.add_css_class("dim-label")
+            title_lbl = Gtk.Label(label=title, xalign=0)
+            title_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            title_lbl.set_max_width_chars(24)
+            label_box.append(badge_lbl)
+            label_box.append(title_lbl)
+
+            btn = Gtk.Button()
+            btn.set_child(label_box)
+            btn.set_tooltip_text(f"{badge}: {title}")
+            btn.connect("clicked", self._on_relation_clicked, rel.info)
+            self.relations_row.append(btn)
+
+        self.relations_box.set_visible(bool(items))
+        return False
+
+    def _on_relation_clicked(self, _btn, rel_info):
+        self.window.navview.push(EpisodePage(self.window, rel_info))
 
     def _make_pick_button(self, label):
         btn = Gtk.Button(label=label)
