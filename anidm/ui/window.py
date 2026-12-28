@@ -1,0 +1,472 @@
+"""Main application window and Adw.Application lifecycle."""
+
+import hashlib
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+
+from curl_cffi import requests
+from gi.repository import Adw, Gdk, GdkPixbuf, GLib, Gtk, Pango
+
+from .. import catalog, flaresolverr, meta
+from ..backends.animepahe import AnimepaheBackend
+from ..backends.base import Anime
+from ..downloads import DownloadManager
+from ..library import LIBRARY_DIR
+from ..metadata.anilist import AniListClient, AnimeInfo
+from .episode_page import EpisodePage
+from .library_view import LibraryView
+from .widgets import COVER_CACHE, COVER_H, COVER_MARGIN, COVER_W, ProgressRing, scale_crop
+
+
+class AniDmWindow(Adw.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Ani-dm")
+        self.set_default_size(1000, 700)
+        self._cover_size = (COVER_W, COVER_H)
+        self.connect("notify::default-width", self._on_resize)
+
+        COVER_CACHE.mkdir(parents=True, exist_ok=True)
+
+        self.anilist = AniListClient()
+        self.backend = AnimepaheBackend()
+        self.backend.cleanup_temp()
+        threading.Thread(target=self.backend.warm_clearance, daemon=True).start()
+        threading.Thread(target=self._refresh_catalog_if_stale, daemon=True).start()
+        self.cover_pool = ThreadPoolExecutor(max_workers=12)
+        self._dl_toast = None
+        self._dl_user_dismissed = False
+        self._queue_btns = []
+        self.manager = DownloadManager(
+            self.backend,
+            LIBRARY_DIR,
+            on_change=lambda: GLib.idle_add(self._refresh_downloads),
+        )
+        self.skip_delete_confirm = False
+
+        self.search_entry = Gtk.SearchEntry()
+        self.search_entry.set_placeholder_text("Search anime…")
+        self.search_entry.connect("activate", self._on_search)
+
+        self.spinner = Gtk.Spinner()
+
+        self.results = Gtk.FlowBox()
+        self.results.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.results.set_valign(Gtk.Align.START)
+        self.results.set_homogeneous(True)
+        self.results.set_column_spacing(12)
+        self.results.set_row_spacing(12)
+        self.results.set_min_children_per_line(2)
+        self.results.set_max_children_per_line(999)
+        self.results.connect("child-activated", self._on_child_activated)
+
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_child(self.results)
+        scroller.set_vexpand(True)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.set_margin_top(12)
+        box.set_margin_bottom(12)
+        box.set_margin_start(12)
+        box.set_margin_end(12)
+        box.append(self.search_entry)
+        box.append(self.spinner)
+        box.append(scroller)
+
+        self.view_stack = Adw.ViewStack()
+        self.view_stack.add_titled_with_icon(box, "search", "Search", "system-search-symbolic")
+
+        self.library = LibraryView(self)
+        self.view_stack.add_titled_with_icon(
+            self.library, "library", "Library", "folder-videos-symbolic"
+        )
+        self.view_stack.connect("notify::visible-child-name", self._on_view_changed)
+
+        switcher = Adw.ViewSwitcher()
+        switcher.set_stack(self.view_stack)
+        switcher.set_policy(Adw.ViewSwitcherPolicy.WIDE)
+
+        root_header = Adw.HeaderBar()
+        root_header.set_title_widget(switcher)
+        root_header.pack_start(self._make_queue_btn())
+
+        root_toolbar = Adw.ToolbarView()
+        root_toolbar.add_top_bar(root_header)
+        root_toolbar.set_content(self.view_stack)
+
+        root_page = Adw.NavigationPage(child=root_toolbar, title="Ani-dm")
+
+        self.navview = Adw.NavigationView()
+        self.navview.add(root_page)
+        self.navview.connect("popped", self._on_page_popped)
+
+        self.toasts = Adw.ToastOverlay()
+        self.toasts.set_child(self.navview)
+        self.set_content(self.toasts)
+
+    def _make_queue_btn(self):
+        btn = Gtk.Button()
+        btn.add_css_class("flat")
+        btn.set_tooltip_text("Show downloads")
+
+        spinner = Gtk.Spinner()
+        pause_icon = Gtk.Image(icon_name="media-playback-pause-symbolic")
+        stack = Gtk.Stack()
+        stack.add_named(spinner, "busy")
+        stack.add_named(pause_icon, "paused")
+        btn.set_child(stack)
+
+        btn.set_visible(False)
+        btn.connect("clicked", self._on_queue_btn)
+        btn._spinner = spinner
+        btn._stack = stack
+        self._queue_btns.append(btn)
+        return btn
+
+    def _set_queue_btns_visible(self, visible, paused=False):
+        for btn in self._queue_btns:
+            btn.set_visible(visible)
+            if visible and not paused:
+                btn._stack.set_visible_child_name("busy")
+                btn._spinner.start()
+            else:
+                btn._spinner.stop()
+                btn._stack.set_visible_child_name("paused")
+
+    def _on_page_popped(self, _navview, page):
+        btn = getattr(page, "_queue_btn", None)
+        if btn is not None and btn in self._queue_btns:
+            self._queue_btns.remove(btn)
+
+    def _on_queue_btn(self, _btn):
+        self._dl_user_dismissed = False
+        self._refresh_downloads()
+
+    def _compute_cover_size(self):
+        container_width = self.get_width() or self.get_default_size()[0]
+        tile = COVER_W + COVER_MARGIN * 2
+        nb = max(2, container_width // tile)
+        width = (container_width // nb) - COVER_MARGIN * 2
+        height = (width * COVER_H) // COVER_W
+        self._cover_size = (int(width), int(height))
+
+    def _on_child_activated(self, _flowbox, child):
+        anime = child.get_child().anime
+        m = meta.get_by_title(anime.title)
+        info = AnimeInfo(
+            anilist_id=m.get("anilist_id"),
+            title=anime.title,
+            romaji=anime.title,
+            english=anime.title,
+            year=m.get("year") or anime.year,
+            season=None,
+            episodes=m.get("episodes") or anime.episodes,
+            score=m.get("score"),
+            genres=m.get("genres") or [],
+            cover_url=m.get("cover_url"),
+            cover_url_large=m.get("cover_url"),
+            format=m.get("type"),
+            description=m.get("synopsis"),
+        )
+        self.navview.push(EpisodePage(self, info, anime=anime))
+        self._refresh_downloads()
+
+    def _on_view_changed(self, *args):
+        if self.view_stack.get_visible_child_name() == "library":
+            self.library.refresh()
+
+    def _on_search(self, entry):
+        query = entry.get_text().strip()
+        if not query:
+            return
+        self._set_loading(True)
+        threading.Thread(target=self._do_search, args=(query,), daemon=True).start()
+
+    def _do_search(self, query):
+        results = catalog.search(query)
+        animes = [
+            Anime(slug=r["session"], title=r["title"], episodes=None, year=None)
+            for r in results
+        ]
+        if not animes:
+            try:
+                animes = self.backend.search(query)
+            except Exception as e:
+                GLib.idle_add(self._on_search_error, str(e))
+                return
+        GLib.idle_add(self._on_search_done, animes)
+
+    def _on_search_done(self, results):
+        self._clear_results()
+        self._compute_cover_size()
+        for anime in results:
+            self.results.insert(self._make_card(anime), -1)
+        self._set_loading(False)
+
+    def _on_search_error(self, message):
+        self._set_loading(False)
+        self.toasts.add_toast(Adw.Toast(title=f"Search failed: {message}"))
+
+    def _make_card(self, anime):
+        w, h = self._cover_size
+        cover_url = meta.get_by_title(anime.title).get("cover_url")
+
+        cover_wrap = Gtk.Box()
+        cover_wrap.add_css_class("cover")
+        cover_wrap.set_overflow(Gtk.Overflow.HIDDEN)
+        cover_wrap.set_size_request(w, h)
+        cover_wrap.set_halign(Gtk.Align.CENTER)
+
+        if cover_url:
+            picture = Gtk.Picture()
+            picture.set_size_request(w, h)
+            cover_wrap.append(picture)
+            self.cover_pool.submit(self._load_cover_url, cover_url, picture, w, h)
+        else:
+            icon = Gtk.Image(icon_name="video-x-generic-symbolic")
+            icon.set_pixel_size(96)
+            icon.add_css_class("dim-label")
+            icon.set_halign(Gtk.Align.CENTER)
+            icon.set_valign(Gtk.Align.CENTER)
+            cover_wrap.append(icon)
+
+        title = Gtk.Label(label=anime.title)
+        title.set_wrap(True)
+        title.set_lines(2)
+        title.set_ellipsize(Pango.EllipsizeMode.END)
+        title.set_justify(Gtk.Justification.CENTER)
+        title.set_max_width_chars(18)
+        title.set_width_chars(18)
+        title.set_valign(Gtk.Align.START)
+        title.set_size_request(-1, 40)
+
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        card.set_hexpand(True)
+        card.append(cover_wrap)
+        card.append(title)
+        card.anime = anime
+        return card
+
+    @staticmethod
+    def _scale_crop(pixbuf, tw, th):
+        return scale_crop(pixbuf, tw, th)
+
+    def _load_cover(self, info, picture):
+        if not info.cover_url:
+            return
+        if info.anilist_id is not None:
+            cache_file = COVER_CACHE / f"{info.anilist_id}.img"
+        else:
+            cache_file = COVER_CACHE / (hashlib.md5(info.cover_url.encode()).hexdigest() + ".img")
+        try:
+            if cache_file.exists():
+                data = cache_file.read_bytes()
+            else:
+                resp = requests.get(info.cover_url, impersonate="chrome", timeout=15)
+                resp.raise_for_status()
+                data = resp.content
+                cache_file.write_bytes(data)
+            loader = GdkPixbuf.PixbufLoader()
+            loader.write(data)
+            loader.close()
+            pixbuf = scale_crop(loader.get_pixbuf(), COVER_W, COVER_H)
+            texture = Gdk.Texture.new_for_pixbuf(pixbuf)
+        except Exception:
+            return
+        GLib.idle_add(picture.set_paintable, texture)
+
+    def _load_cover_url(self, url, picture, w, h):
+        if not url:
+            return
+        cache_file = COVER_CACHE / (hashlib.md5(url.encode()).hexdigest() + ".img")
+        try:
+            if cache_file.exists():
+                data = cache_file.read_bytes()
+            else:
+                resp = requests.get(url, impersonate="chrome", timeout=15)
+                resp.raise_for_status()
+                data = resp.content
+                cache_file.write_bytes(data)
+            loader = GdkPixbuf.PixbufLoader()
+            loader.write(data)
+            loader.close()
+            pixbuf = scale_crop(loader.get_pixbuf(), w, h)
+            texture = Gdk.Texture.new_for_pixbuf(pixbuf)
+        except Exception:
+            return
+        GLib.idle_add(picture.set_paintable, texture)
+
+    def _clear_results(self):
+        child = self.results.get_first_child()
+        while child is not None:
+            self.results.remove(child)
+            child = self.results.get_first_child()
+
+    def _set_loading(self, loading):
+        self.search_entry.set_sensitive(not loading)
+        if loading:
+            self.spinner.start()
+        else:
+            self.spinner.stop()
+
+    def _on_resize(self, *args):
+        def do_resize():
+            self._compute_cover_size()
+            w, h = self._cover_size
+            child = self.results.get_first_child()
+            while child is not None:
+                card = child.get_child()
+                cover_wrap = card.get_first_child()
+                cover_wrap.set_size_request(w, h)
+                picture = cover_wrap.get_first_child()
+                picture.set_size_request(w, h)
+                child = child.get_next_sibling()
+            return False
+
+        GLib.idle_add(do_resize)
+
+    def _build_dl_toast(self):
+        self._dl_ring = ProgressRing(size=40)
+        self._dl_title = Gtk.Label(xalign=0)
+        self._dl_title.add_css_class("heading")
+        self._dl_title.set_ellipsize(Pango.EllipsizeMode.END)
+        self._dl_title.set_max_width_chars(22)
+        self._dl_sub = Gtk.Label(xalign=0)
+        self._dl_sub.add_css_class("dim-label")
+
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        text.set_hexpand(True)
+        text.append(self._dl_title)
+        text.append(self._dl_sub)
+
+        self._dl_pause_btn = Gtk.Button()
+        self._dl_pause_btn.add_css_class("flat")
+        self._dl_pause_btn.set_valign(Gtk.Align.CENTER)
+        self._dl_pause_btn.connect("clicked", self._on_dl_pause)
+
+        stop_btn = Gtk.Button(icon_name="media-playback-stop-symbolic")
+        stop_btn.add_css_class("flat")
+        stop_btn.set_valign(Gtk.Align.CENTER)
+        stop_btn.connect("clicked", self._on_dl_stop)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        box.append(self._dl_ring)
+        box.append(text)
+        box.append(self._dl_pause_btn)
+        box.append(stop_btn)
+
+        toast = Adw.Toast(timeout=0)
+        toast.set_custom_title(box)
+        toast.connect("dismissed", self._on_dl_toast_dismissed)
+        self._dl_toast = toast
+
+    def _on_dl_pause(self, _btn):
+        if self.manager.is_paused():
+            self.manager.resume()
+        else:
+            self.manager.pause()
+
+    def _on_dl_stop(self, _btn):
+        self.manager.stop()
+
+    def _on_dl_toast_dismissed(self, toast):
+        if self._dl_toast is toast:
+            self._dl_toast = None
+            self._dl_user_dismissed = True
+            self._refresh_downloads()
+
+    def _refresh_downloads(self):
+        page = self.navview.get_visible_page()
+        if isinstance(page, EpisodePage):
+            page.refresh_download_states()
+
+        for job in self.manager.drain_errors():
+            lines = [l for l in (job.error or "").strip().splitlines() if l.strip()]
+            reason = lines[-1] if lines else "unknown error"
+            self.toasts.add_toast(Adw.Toast(title=f"Episode {job.episode.number} failed: {reason}"))
+
+        pending = self.manager.pending_count()
+
+        if pending == 0:
+            t = self._dl_toast
+            self._dl_toast = None
+            self._dl_user_dismissed = False
+            self._set_queue_btns_visible(False)
+            if t is not None:
+                t.dismiss()
+            return
+
+        if self._dl_user_dismissed:
+            self._set_queue_btns_visible(True, self.manager.is_paused())
+            return
+        self._set_queue_btns_visible(False)
+
+        if self._dl_toast is None:
+            self._build_dl_toast()
+            self.toasts.add_toast(self._dl_toast)
+
+        paused = self.manager.is_paused()
+        self._dl_pause_btn.set_icon_name(
+            "media-playback-start-symbolic" if paused else "media-playback-pause-symbolic"
+        )
+
+        job = self.manager.current_job()
+        if paused:
+            self._dl_ring.set_fraction(0.0)
+            self._dl_title.set_label("Paused")
+            self._dl_sub.set_label(f"{pending} in queue")
+        elif job is not None:
+            self._dl_ring.set_fraction(job.percent / 100.0)
+            self._dl_title.set_label(f"{job.anime.title} · Ep {job.episode.number}")
+            extra = pending - 1
+            if extra > 0:
+                self._dl_sub.set_label(
+                    f"{job.speed} · {extra} more queued" if job.speed else f"{extra} more queued"
+                )
+            else:
+                self._dl_sub.set_label(job.speed or "Downloading…")
+
+    def _refresh_catalog_if_stale(self):
+        if not catalog.is_stale():
+            return
+        try:
+            catalog.save(catalog.parse_index(self.backend.fetch_index()))
+        except Exception:
+            pass
+
+
+class AniDmApp(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id="com.saka.anidm")
+
+    def do_startup(self):
+        Adw.Application.do_startup(self)
+        self._load_css()
+        flaresolverr.start()
+
+    def _load_css(self):
+        provider = Gtk.CssProvider()
+        provider.load_from_string(
+            ".cover { border-radius: 12px; }"
+            ".ep-divider { background-color: alpha(currentColor, 0.0); }"
+        )
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(),
+            provider,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+        )
+
+    def do_activate(self):
+        AniDmWindow(self).present()
+
+    def do_shutdown(self):
+        flaresolverr.stop()
+        Adw.Application.do_shutdown(self)
+
+
+def main():
+    AniDmApp().run(None)
