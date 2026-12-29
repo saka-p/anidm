@@ -485,13 +485,12 @@ class HomeView(Gtk.Box):
 
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         row.set_margin_top(4)
-        row.set_margin_bottom(10)
+        row.set_margin_bottom(4)
         row.set_margin_start(2)
         row.set_margin_end(2)
 
         scroller = Gtk.ScrolledWindow()
-        scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
-        scroller.set_overlay_scrolling(True)
+        scroller.set_policy(Gtk.PolicyType.EXTERNAL, Gtk.PolicyType.NEVER)
         scroller.set_kinetic_scrolling(True)
         scroller.set_propagate_natural_height(True)
         scroller.set_min_content_height(min_height)
@@ -512,6 +511,18 @@ class HomeView(Gtk.Box):
         next_btn.add_css_class("shelf-arrow")
         next_btn.set_tooltip_text("Scroll right")
         next_btn.connect("clicked", lambda _b: self._scroll_shelf(scroller, 1, step_px))
+
+        adj = scroller.get_hadjustment()
+
+        def sync_arrows(*_):
+            val = adj.get_value()
+            max_val = max(0.0, adj.get_upper() - adj.get_page_size())
+            prev_btn.set_sensitive(val > 1.0)
+            next_btn.set_sensitive(val < max_val - 1.0)
+
+        adj.connect("value-changed", sync_arrows)
+        adj.connect("changed", sync_arrows)
+        GLib.idle_add(sync_arrows)
 
         nav.append(prev_btn)
         nav.append(next_btn)

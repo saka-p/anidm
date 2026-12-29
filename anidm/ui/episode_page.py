@@ -211,7 +211,8 @@ class EpisodePage(Adw.NavigationPage):
 
         self.relations_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         rel_scroller = Gtk.ScrolledWindow()
-        rel_scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        rel_scroller.set_policy(Gtk.PolicyType.EXTERNAL, Gtk.PolicyType.NEVER)
+        rel_scroller.set_kinetic_scrolling(True)
         rel_scroller.set_child(self.relations_row)
 
         self.relations_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
