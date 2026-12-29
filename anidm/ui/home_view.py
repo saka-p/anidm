@@ -485,7 +485,7 @@ class HomeView(Gtk.Box):
 
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         row.set_margin_top(4)
-        row.set_margin_bottom(4)
+        row.set_margin_bottom(8)
         row.set_margin_start(2)
         row.set_margin_end(2)
 
@@ -616,7 +616,7 @@ class HomeView(Gtk.Box):
         section, row = self._build_shelf_shell(
             title,
             subtitle,
-            min_height=CARD_H + 88,
+            min_height=CARD_H + 96,
             step_px=(CARD_W + 14) * 3,
         )
         for idx, info in enumerate(items, start=1):
@@ -704,7 +704,7 @@ class HomeView(Gtk.Box):
             sub_text = ""
 
         inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
-        inner.set_size_request(CARD_W, -1)
+        inner.set_size_request(CARD_W, CARD_H + 74)
         inner.append(poster)
         inner.append(title)
         sub = Gtk.Label(label=sub_text, xalign=0)
@@ -718,6 +718,7 @@ class HomeView(Gtk.Box):
         btn = Gtk.Button()
         btn.add_css_class("flat")
         btn.add_css_class("home-card")
+        btn.set_valign(Gtk.Align.START)
         btn.set_child(inner)
         btn.set_tooltip_text(info.title or info.romaji or "")
         btn.connect("clicked", self._on_card_clicked, info)
