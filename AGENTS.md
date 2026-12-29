@@ -11,7 +11,7 @@ Shared engineering guide for AI agents maintaining `anidm` (GTK4/libadwaita anim
 ## Architecture Map
 
 - `anidm/gui.py`: Entrypoint for `python3 -m anidm.gui` (re-exports UI classes from `anidm/ui/`).
-- `anidm/ui/`: GTK4/Adw UI package (`window.py`, `home_view.py`, `library_view.py`, `episode_page.py`, `picker_page.py`, `preferences.py`, `widgets.py`).
+- `anidm/ui/`: GTK4/Adw UI package (`window.py`, `home_view.py`, `continue_view.py`, `library_view.py`, `episode_page.py`, `picker_page.py`, `preferences.py`, `widgets.py`).
 - `anidm/config.py`: Atomic JSON app settings (`~/.config/ani-dm/config.json`) for library dir, layout (`jellyfin` | `flat`), audio default, player mode/command, and delete confirmation.
 - `anidm/library.py`: Single source of truth for library paths (`library_root`, `library_path`, `season_episode_number`), `.anidm.json` sidecar read/write, and read-only `scan_library()` (supports both `jellyfin` and `flat` layouts).
 - `anidm/watch_state.py`: Thread-safe JSON store (`~/.local/share/ani-dm/watch_state.json`) tracking per-file playback position, duration, and watched state (>= 90%).

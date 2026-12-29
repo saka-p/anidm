@@ -12,7 +12,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, GLib, Gtk, Pango
 
 from ..library import scan_library
-from ..metadata.anilist import current_anime_season
+from ..metadata.anilist import current_anime_season, next_anime_season
 from .episode_page import EpisodePage
 from .widgets import format_media_type, format_timestamp, score_css_class
 
@@ -127,6 +127,8 @@ class HomeView(Gtk.Box):
         owned = set()
         in_progress = []
 
+        min_sec = float(self.window.config.resume_min_seconds)
+
         for _name, folder, count, info in series:
             aid = getattr(info, "anilist_id", None) if info else None
             if aid:
@@ -137,7 +139,7 @@ class HomeView(Gtk.Box):
             if aid:
                 scored.append((1 if (watched > 0 or ts > 0) else 0, ts, aid))
 
-            if info is not None and latest is not None and not latest.watched and latest.position_sec >= 5.0:
+            if info is not None and latest is not None and not latest.watched and latest.position_sec >= min_sec:
                 in_progress.append((
                     ts,
                     info,
@@ -176,6 +178,11 @@ class HomeView(Gtk.Box):
             ):
                 feeds = self.window.anilist.get_home_feeds(force_refresh=True)
 
+            try:
+                extra = self.window.anilist.get_extra_home_feeds(force_refresh=force_refresh)
+            except Exception:
+                extra = {}
+
             continue_items, seeds, owned = self._collect_library_context()
             recs = []
             if seeds:
@@ -191,7 +198,9 @@ class HomeView(Gtk.Box):
         except Exception as e:
             GLib.idle_add(self._on_error, str(e))
             return
-        GLib.idle_add(self._on_loaded, feeds, recs, continue_items)
+        merged = dict(feeds)
+        merged.update(extra)
+        GLib.idle_add(self._on_loaded, merged, recs, continue_items)
 
     def _on_error(self, message):
         self._loading = False
@@ -212,7 +221,7 @@ class HomeView(Gtk.Box):
                 seen.add(item.anilist_id)
                 pool.append(item)
         with_banners = [x for x in pool if getattr(x, "banner_url", None)]
-        return with_banners[:5] if len(with_banners) >= 3 else pool[:5]
+        return with_banners[:6] if len(with_banners) >= 3 else pool[:6]
 
     def _on_loaded(self, feeds, recs, continue_items=None):
         self._loading = False
@@ -225,11 +234,13 @@ class HomeView(Gtk.Box):
 
         self._clear_box(self.dynamic_shelves)
 
-        if continue_items:
+        if continue_items and self.window.config.show_continue_on_home:
             self.dynamic_shelves.append(self._build_continue_shelf(continue_items))
 
         season_name, year = current_anime_season()
         season_title = f"New This Season · {season_name.capitalize()} {year}"
+        next_season_name, next_year = next_anime_season()
+        upcoming_title = f"Upcoming · {next_season_name.capitalize()} {next_year}"
 
         shelves = []
         if recs:
@@ -238,8 +249,18 @@ class HomeView(Gtk.Box):
             shelves.append((season_title, "Popular airing anime right now", feeds["seasonal"], False))
         if feeds.get("trending"):
             shelves.append(("Trending Now", "Most talked-about shows this week", feeds["trending"], True))
+        if feeds.get("upcoming"):
+            shelves.append((upcoming_title, "Most anticipated releases next season", feeds["upcoming"], False))
+        if feeds.get("movies"):
+            shelves.append(("Popular Movies", "Feature-length anime films", feeds["movies"], False))
+        if feeds.get("action"):
+            shelves.append(("Action & Adventure", "High-energy battles and journeys", feeds["action"], False))
+        if feeds.get("comedy"):
+            shelves.append(("Top Comedy", "Highest-rated laughs and slice of life", feeds["comedy"], False))
+        if feeds.get("fantasy"):
+            shelves.append(("Fantasy & Other Worlds", "Magic, isekai, and epic realms", feeds["fantasy"], False))
         if feeds.get("popular"):
-            shelves.append(("Top Rated", "Highest-scored fan favorites", feeds["popular"], False))
+            shelves.append(("All-Time Top Rated", "Highest-scored fan favorites", feeds["popular"], False))
 
         for title, subtitle, items, ranked in shelves:
             self.dynamic_shelves.append(
@@ -558,7 +579,7 @@ class HomeView(Gtk.Box):
             picture.set_size_request(WIDE_W, WIDE_H)
             frame.set_child(picture)
             self.window.cover_pool.submit(
-                self.window._load_banner_url, art_url, picture
+                self.window._load_banner_url, art_url, picture, WIDE_H, WIDE_W
             )
         else:
             icon = Gtk.Image(icon_name="video-x-generic-symbolic")

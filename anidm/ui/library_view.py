@@ -1,11 +1,13 @@
 """Library grid view for downloaded anime."""
 
+import re
+
 import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 
-from gi.repository import Adw, Gtk, Pango
+from gi.repository import Adw, GLib, Gtk, Pango
 
 from ..library import scan_library
 from ..metadata.anilist import AnimeInfo
@@ -206,7 +208,69 @@ class LibraryView(Gtk.Box):
         card.info = info
         card.series_name = name
         card.series_path = str(path)
+
+        if info is None or not info.cover_url:
+            lookup_title = (info.title if info else None) or re.sub(
+                r"\s*\((?:Season\s*\d+|\d{4})\)$", "", name
+            )
+            self.window.cover_pool.submit(
+                self._enrich_tile_from_anilist,
+                lookup_title,
+                card,
+                poster,
+                sub,
+                info is None or not info.score,
+            )
+
         return card
+
+    def _enrich_tile_from_anilist(self, lookup_title, card, poster, sub, need_score):
+        resolved = self.window.anilist.resolve_info(lookup_title)
+        if resolved is None:
+            return
+
+        def apply_meta():
+            if card.info is None:
+                card.info = resolved
+            else:
+                if not card.info.cover_url:
+                    card.info.cover_url = resolved.cover_url
+                    card.info.cover_url_large = resolved.cover_url_large
+                if not card.info.banner_url:
+                    card.info.banner_url = resolved.banner_url
+                if not card.info.anilist_id:
+                    card.info.anilist_id = resolved.anilist_id
+                if not card.info.description:
+                    card.info.description = resolved.description
+                if not card.info.genres:
+                    card.info.genres = resolved.genres
+                if not card.info.score:
+                    card.info.score = resolved.score
+
+            if resolved.cover_url:
+                picture = Gtk.Picture()
+                picture.set_content_fit(Gtk.ContentFit.COVER)
+                picture.set_can_shrink(True)
+                picture.set_size_request(TILE_W, TILE_H)
+                poster.set_child(picture)
+                self.window.cover_pool.submit(
+                    self.window._load_cover_sized, card.info, picture, TILE_W, TILE_H
+                )
+            if need_score and resolved.score:
+                score_pill = Gtk.Label(label=f"★ {resolved.score}%")
+                score_pill.add_css_class("score-badge")
+                score_pill.add_css_class(score_css_class(resolved.score))
+                score_pill.set_halign(Gtk.Align.END)
+                score_pill.set_valign(Gtk.Align.START)
+                score_pill.set_margin_top(8)
+                score_pill.set_margin_end(8)
+                poster.add_overlay(score_pill)
+            if resolved.genres and not sub.get_label():
+                sub.set_label(" · ".join(resolved.genres[:2]))
+                sub.set_visible(True)
+            return False
+
+        GLib.idle_add(apply_meta)
 
     def _on_tile_activated(self, _flowbox, child):
         card = child.get_child()

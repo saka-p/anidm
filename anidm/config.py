@@ -13,6 +13,13 @@ VALID_AUDIO = ("jpn", "eng")
 VALID_PLAYER_MODES = ("default", "custom")
 VALID_BACKENDS = ("animepahe", "ani-cli")
 
+WATCHED_THRESHOLD_MIN = 50
+WATCHED_THRESHOLD_MAX = 99
+DEFAULT_WATCHED_THRESHOLD = 90
+RESUME_MIN_SECONDS_MIN = 0
+RESUME_MIN_SECONDS_MAX = 300
+DEFAULT_RESUME_MIN_SECONDS = 5
+
 
 @dataclass
 class AppConfig:
@@ -23,6 +30,10 @@ class AppConfig:
     player_command: str = ""
     confirm_delete: bool = True
     backend: str = "animepahe"
+    track_watch_history: bool = True
+    watched_threshold: int = DEFAULT_WATCHED_THRESHOLD
+    resume_min_seconds: int = DEFAULT_RESUME_MIN_SECONDS
+    show_continue_on_home: bool = True
 
     def library_path_obj(self) -> Path:
         return Path(self.library_dir).expanduser()
@@ -66,6 +77,40 @@ def _coerce(data):
     if backend not in VALID_BACKENDS:
         backend = defaults.backend
 
+    track_watch_history = data.get(
+        "track_watch_history", defaults.track_watch_history
+    )
+    if not isinstance(track_watch_history, bool):
+        track_watch_history = defaults.track_watch_history
+
+    show_continue_on_home = data.get(
+        "show_continue_on_home", defaults.show_continue_on_home
+    )
+    if not isinstance(show_continue_on_home, bool):
+        show_continue_on_home = defaults.show_continue_on_home
+
+    watched_threshold = data.get("watched_threshold", defaults.watched_threshold)
+    if not isinstance(watched_threshold, int) or isinstance(
+        watched_threshold, bool
+    ):
+        watched_threshold = defaults.watched_threshold
+    else:
+        watched_threshold = max(
+            WATCHED_THRESHOLD_MIN, min(WATCHED_THRESHOLD_MAX, watched_threshold)
+        )
+
+    resume_min_seconds = data.get(
+        "resume_min_seconds", defaults.resume_min_seconds
+    )
+    if not isinstance(resume_min_seconds, int) or isinstance(
+        resume_min_seconds, bool
+    ):
+        resume_min_seconds = defaults.resume_min_seconds
+    else:
+        resume_min_seconds = max(
+            RESUME_MIN_SECONDS_MIN, min(RESUME_MIN_SECONDS_MAX, resume_min_seconds)
+        )
+
     return AppConfig(
         library_dir=library_dir,
         library_layout=library_layout,
@@ -74,6 +119,10 @@ def _coerce(data):
         player_command=player_command,
         confirm_delete=confirm_delete,
         backend=backend,
+        track_watch_history=track_watch_history,
+        watched_threshold=watched_threshold,
+        resume_min_seconds=resume_min_seconds,
+        show_continue_on_home=show_continue_on_home,
     )
 
 
@@ -100,6 +149,38 @@ def save_config(cfg: AppConfig, path=DEFAULT_CONFIG_PATH) -> None:
         raise ValueError(f"invalid player_mode: {cfg.player_mode!r}")
     if cfg.backend not in VALID_BACKENDS:
         raise ValueError(f"invalid backend: {cfg.backend!r}")
+    if not isinstance(cfg.track_watch_history, bool):
+        raise ValueError(
+            f"invalid track_watch_history: {cfg.track_watch_history!r}"
+        )
+    if not isinstance(cfg.show_continue_on_home, bool):
+        raise ValueError(
+            f"invalid show_continue_on_home: {cfg.show_continue_on_home!r}"
+        )
+    if (
+        not isinstance(cfg.watched_threshold, int)
+        or isinstance(cfg.watched_threshold, bool)
+        or not (
+            WATCHED_THRESHOLD_MIN
+            <= cfg.watched_threshold
+            <= WATCHED_THRESHOLD_MAX
+        )
+    ):
+        raise ValueError(
+            f"invalid watched_threshold: {cfg.watched_threshold!r}"
+        )
+    if (
+        not isinstance(cfg.resume_min_seconds, int)
+        or isinstance(cfg.resume_min_seconds, bool)
+        or not (
+            RESUME_MIN_SECONDS_MIN
+            <= cfg.resume_min_seconds
+            <= RESUME_MIN_SECONDS_MAX
+        )
+    ):
+        raise ValueError(
+            f"invalid resume_min_seconds: {cfg.resume_min_seconds!r}"
+        )
 
     target = Path(path)
     payload = dataclasses.asdict(cfg)

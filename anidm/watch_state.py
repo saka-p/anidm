@@ -40,10 +40,25 @@ class WatchEntry:
 class WatchStore:
     """Thread-safe JSON-backed store of per-file watch state."""
 
-    def __init__(self, path=DEFAULT_WATCH_STATE_PATH):
+    def __init__(
+        self,
+        path=DEFAULT_WATCH_STATE_PATH,
+        watched_threshold=WATCHED_THRESHOLD,
+        resume_min_seconds=RESUME_MIN_SECONDS,
+    ):
         self.path = Path(path)
+        self.watched_threshold = watched_threshold
+        self.resume_min_seconds = resume_min_seconds
         self._lock = threading.Lock()
         self._entries = self._load()
+
+    def configure(self, watched_threshold=None, resume_min_seconds=None):
+        """Update runtime thresholds without touching persisted entries."""
+        with self._lock:
+            if watched_threshold is not None:
+                self.watched_threshold = watched_threshold
+            if resume_min_seconds is not None:
+                self.resume_min_seconds = resume_min_seconds
 
     def _load(self):
         try:
@@ -137,7 +152,7 @@ class WatchStore:
         with self._lock:
             existing = self._entries.get(key)
             watched = existing.watched if existing is not None else False
-            if duration > 0 and position / duration >= WATCHED_THRESHOLD:
+            if duration > 0 and position / duration >= self.watched_threshold:
                 watched = True
             entry = WatchEntry(
                 path=key,
@@ -183,10 +198,44 @@ class WatchStore:
             if (
                 entry is not None
                 and not entry.watched
-                and entry.position_sec >= RESUME_MIN_SECONDS
+                and entry.position_sec >= self.resume_min_seconds
             ):
                 return entry.position_sec
             return 0.0
+
+    def all_entries(self):
+        with self._lock:
+            entries = [self._copy(entry) for entry in self._entries.values()]
+        entries.sort(key=lambda entry: entry.updated_at, reverse=True)
+        return entries
+
+    def remove(self, path):
+        key = normalize_path(path)
+        with self._lock:
+            if key not in self._entries:
+                return False
+            del self._entries[key]
+            self._save_locked()
+            return True
+
+    def remove_folder(self, folder):
+        folder_norm = normalize_path(folder)
+        with self._lock:
+            doomed = [
+                key
+                for key, entry in self._entries.items()
+                if self._in_folder(entry.path, folder_norm)
+            ]
+            for key in doomed:
+                del self._entries[key]
+            if doomed:
+                self._save_locked()
+            return len(doomed)
+
+    def clear_all(self):
+        with self._lock:
+            self._entries.clear()
+            self._save_locked()
 
     def watched_count_in(self, folder):
         folder_norm = normalize_path(folder)

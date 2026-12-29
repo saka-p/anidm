@@ -106,6 +106,53 @@ class PreferencesDialog(Adw.PreferencesDialog):
         play_group.add(self.confirm_del_row)
 
         page.add(play_group)
+
+        watch_group = Adw.PreferencesGroup(
+            title="Continue Watching &amp; History",
+            description="Tracks playback automatically from MPRIS-compatible players like mpv and VLC.",
+        )
+
+        self.track_watch_row = Adw.SwitchRow(
+            title="Track watch history",
+            subtitle="Record playback progress and update Continue Watching",
+            active=cfg.track_watch_history,
+        )
+        self.track_watch_row.connect("notify::active", self._on_track_watch_changed)
+        watch_group.add(self.track_watch_row)
+
+        self.home_continue_row = Adw.SwitchRow(
+            title="Show Continue Watching on Home",
+            active=cfg.show_continue_on_home,
+        )
+        self.home_continue_row.connect("notify::active", self._on_home_continue_changed)
+        watch_group.add(self.home_continue_row)
+
+        self.threshold_row = Adw.SpinRow.new_with_range(50, 99, 1)
+        self.threshold_row.set_title("Auto-mark watched (%)")
+        self.threshold_row.set_subtitle("Percentage of an episode watched before marking complete")
+        self.threshold_row.set_value(cfg.watched_threshold)
+        self.threshold_row.connect("notify::value", self._on_threshold_changed)
+        watch_group.add(self.threshold_row)
+
+        self.resume_min_row = Adw.SpinRow.new_with_range(0, 300, 5)
+        self.resume_min_row.set_title("Minimum seconds before resume")
+        self.resume_min_row.set_subtitle("Ignore brief playback shorter than this")
+        self.resume_min_row.set_value(cfg.resume_min_seconds)
+        self.resume_min_row.connect("notify::value", self._on_resume_min_changed)
+        watch_group.add(self.resume_min_row)
+
+        clear_row = Adw.ActionRow(
+            title="Clear watch history",
+            subtitle="Remove all saved resume positions and watched states",
+        )
+        clear_btn = Gtk.Button(label="Clear…")
+        clear_btn.add_css_class("destructive-action")
+        clear_btn.set_valign(Gtk.Align.CENTER)
+        clear_btn.connect("clicked", self._on_clear_history)
+        clear_row.add_suffix(clear_btn)
+        watch_group.add(clear_row)
+
+        page.add(watch_group)
         self.add(page)
 
     def _on_choose_dir(self, _btn):
@@ -153,3 +200,33 @@ class PreferencesDialog(Adw.PreferencesDialog):
 
     def _on_confirm_del_changed(self, row, _pspec):
         self.window.update_config(confirm_delete=row.get_active())
+
+    def _on_track_watch_changed(self, row, _pspec):
+        self.window.update_config(track_watch_history=row.get_active())
+
+    def _on_home_continue_changed(self, row, _pspec):
+        self.window.update_config(show_continue_on_home=row.get_active())
+
+    def _on_threshold_changed(self, row, _pspec):
+        self.window.update_config(watched_threshold=int(row.get_value()))
+
+    def _on_resume_min_changed(self, row, _pspec):
+        self.window.update_config(resume_min_seconds=int(row.get_value()))
+
+    def _on_clear_history(self, _btn):
+        dialog = Adw.MessageDialog(
+            transient_for=self.window,
+            heading="Clear all watch history?",
+            body="This resets all resume timestamps and watched marks. Your downloaded files are not affected.",
+        )
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("clear", "Clear History")
+        dialog.set_response_appearance("clear", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_default_response("cancel")
+        dialog.set_close_response("cancel")
+        dialog.connect("response", self._on_clear_confirmed)
+        dialog.present()
+
+    def _on_clear_confirmed(self, _dialog, response):
+        if response == "clear":
+            self.window.clear_watch_history()

@@ -1,9 +1,12 @@
 import datetime
 import json
 import os
+import re
 import tempfile
+import threading
 import time
 from dataclasses import asdict, dataclass
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from curl_cffi import requests
@@ -15,8 +18,13 @@ RELATIONS_MAX_AGE = 7 * 24 * 3600
 ALLOWED_RELATIONS = ("PREQUEL", "SEQUEL", "PARENT", "SIDE_STORY")
 
 HOME_CACHE_PATH = Path.home() / ".cache" / "ani-dm" / "home.json"
+HOME_EXTRA_CACHE_PATH = Path.home() / ".cache" / "ani-dm" / "home_extra.json"
 HOME_RECS_CACHE_PATH = Path.home() / ".cache" / "ani-dm" / "home_recs.json"
 HOME_CACHE_MAX_AGE = 6 * 3600
+TITLE_CACHE_PATH = Path.home() / ".cache" / "ani-dm" / "anilist_titles.json"
+TITLE_CACHE_MAX_AGE = 14 * 24 * 3600
+TITLE_MISS_MAX_AGE = 24 * 3600
+EXTRA_HOME_FEEDS = ("upcoming", "movies", "action", "comedy", "fantasy")
 
 _HOME_MEDIA_FIELDS = """
       id
@@ -46,6 +54,36 @@ query ($season: MediaSeason, $seasonYear: Int) {{
   }}
   popular: Page(page: 1, perPage: 16) {{
     media(type: ANIME, sort: SCORE_DESC, popularity_greater: 30000, isAdult: false) {{
+{_HOME_MEDIA_FIELDS}
+    }}
+  }}
+}}
+"""
+
+HOME_EXTRA_QUERY = f"""
+query ($nextSeason: MediaSeason, $nextYear: Int) {{
+  upcoming: Page(page: 1, perPage: 16) {{
+    media(season: $nextSeason, seasonYear: $nextYear, type: ANIME, sort: POPULARITY_DESC, isAdult: false) {{
+{_HOME_MEDIA_FIELDS}
+    }}
+  }}
+  movies: Page(page: 1, perPage: 16) {{
+    media(type: ANIME, format: MOVIE, sort: POPULARITY_DESC, isAdult: false) {{
+{_HOME_MEDIA_FIELDS}
+    }}
+  }}
+  action: Page(page: 1, perPage: 16) {{
+    media(type: ANIME, genre: "Action", sort: POPULARITY_DESC, isAdult: false) {{
+{_HOME_MEDIA_FIELDS}
+    }}
+  }}
+  comedy: Page(page: 1, perPage: 16) {{
+    media(type: ANIME, genre: "Comedy", sort: SCORE_DESC, popularity_greater: 25000, isAdult: false) {{
+{_HOME_MEDIA_FIELDS}
+    }}
+  }}
+  fantasy: Page(page: 1, perPage: 16) {{
+    media(type: ANIME, genre: "Fantasy", sort: SCORE_DESC, popularity_greater: 25000, isAdult: false) {{
 {_HOME_MEDIA_FIELDS}
     }}
   }}
@@ -94,6 +132,19 @@ def current_anime_season(dt=None):
     else:
         season = "FALL"
     return season, dt.year
+
+
+def next_anime_season(dt=None):
+    season, year = current_anime_season(dt)
+    order = ("WINTER", "SPRING", "SUMMER", "FALL")
+    idx = order.index(season)
+    if idx == 3:
+        return "WINTER", year + 1
+    return order[idx + 1], year
+
+
+def _norm_title_key(s):
+    return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 
 def _atomic_write_json(cache_path, payload):
@@ -209,6 +260,11 @@ def _node_to_anime_info(node):
 
 
 class AniListClient:
+    def __init__(self):
+        self._title_lock = threading.Lock()
+        self._title_cache = None
+        self._title_cache_path = None
+
     def search(self, query):
         resp = requests.post(
             API_URL,
@@ -328,6 +384,142 @@ class AniListClient:
 
         self._save_home_cache(cache_path, season, year, feeds)
         return feeds
+
+    def get_extra_home_feeds(
+        self,
+        cache_path=HOME_EXTRA_CACHE_PATH,
+        force_refresh=False,
+    ):
+        next_season, next_year = next_anime_season()
+        if not force_refresh:
+            cached = self._load_extra_home_cache(cache_path, next_season, next_year)
+            if cached is not None:
+                return cached
+
+        resp = requests.post(
+            API_URL,
+            json={
+                "query": HOME_EXTRA_QUERY,
+                "variables": {"nextSeason": next_season, "nextYear": next_year},
+            },
+            impersonate="chrome",
+            timeout=15,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+
+        payload = data.get("data") or {}
+        feeds = {}
+        for name in EXTRA_HOME_FEEDS:
+            media = (payload.get(name) or {}).get("media") or []
+            feeds[name] = [
+                _node_to_anime_info(m)
+                for m in media
+                if m and m.get("id") is not None
+            ]
+
+        self._save_extra_home_cache(cache_path, next_season, next_year, feeds)
+        return feeds
+
+    def resolve_info(self, title, cache_path=TITLE_CACHE_PATH):
+        """Look up AnimeInfo by title via AniList with a persistent disk cache."""
+        key = _norm_title_key(title)
+        if not key:
+            return None
+
+        cache_path = Path(cache_path)
+        now = time.time()
+        with self._title_lock:
+            store = self._load_title_cache_locked(cache_path)
+            entry = store.get(key)
+            if isinstance(entry, dict):
+                saved = float(entry.get("saved") or 0.0)
+                info_dict = entry.get("info")
+                if info_dict is None:
+                    if now - saved < TITLE_MISS_MAX_AGE:
+                        return None
+                elif now - saved < TITLE_CACHE_MAX_AGE:
+                    try:
+                        return AnimeInfo(**info_dict)
+                    except Exception:
+                        pass
+
+        try:
+            hits = self.search(title)
+        except Exception:
+            return None
+
+        best = None
+        best_ratio = 0.0
+        for item in hits:
+            candidates = [c for c in (item.title, item.english, item.romaji) if c]
+            ratio = max(
+                (SequenceMatcher(None, key, _norm_title_key(c)).ratio() for c in candidates),
+                default=0.0,
+            )
+            if ratio > best_ratio:
+                best_ratio = ratio
+                best = item
+
+        matched = best if (best is not None and best_ratio >= 0.65) else (hits[0] if hits else None)
+        with self._title_lock:
+            store = self._load_title_cache_locked(cache_path)
+            store[key] = {
+                "saved": time.time(),
+                "info": asdict(matched) if matched is not None else None,
+            }
+            try:
+                _atomic_write_json(cache_path, store)
+            except Exception:
+                pass
+        return matched
+
+    def _load_title_cache_locked(self, cache_path):
+        if self._title_cache is not None and self._title_cache_path == cache_path:
+            return self._title_cache
+        try:
+            data = json.loads(cache_path.read_text())
+            if not isinstance(data, dict):
+                data = {}
+        except Exception:
+            data = {}
+        self._title_cache = data
+        self._title_cache_path = cache_path
+        return data
+
+    def _load_extra_home_cache(self, cache_path, next_season, next_year):
+        try:
+            data = json.loads(Path(cache_path).read_text())
+            saved = float(data["saved"])
+            if time.time() - saved >= HOME_CACHE_MAX_AGE:
+                return None
+            if data.get("next_season") != next_season or data.get("next_year") != next_year:
+                return None
+            feeds_data = data["feeds"]
+            feeds = {}
+            for name in EXTRA_HOME_FEEDS:
+                entries = feeds_data.get(name)
+                if not isinstance(entries, list):
+                    return None
+                feeds[name] = [AnimeInfo(**entry) for entry in entries]
+            return feeds
+        except Exception:
+            return None
+
+    def _save_extra_home_cache(self, cache_path, next_season, next_year, feeds):
+        try:
+            payload = {
+                "saved": time.time(),
+                "next_season": next_season,
+                "next_year": next_year,
+                "feeds": {
+                    name: [asdict(info) for info in feeds.get(name, [])]
+                    for name in EXTRA_HOME_FEEDS
+                },
+            }
+            _atomic_write_json(cache_path, payload)
+        except Exception:
+            pass
 
     def get_recommendations_for(
         self,

@@ -7,6 +7,7 @@ from unittest import mock
 
 from anidm.watch_state import (
     DEFAULT_WATCH_STATE_PATH,
+    RESUME_MIN_SECONDS,
     WATCHED_THRESHOLD,
     WatchEntry,
     WatchStore,
@@ -21,6 +22,7 @@ class TestWatchEntry(unittest.TestCase):
             Path.home() / ".local" / "share" / "ani-dm" / "watch_state.json",
         )
         self.assertEqual(WATCHED_THRESHOLD, 0.90)
+        self.assertEqual(RESUME_MIN_SECONDS, 5.0)
 
     def test_progress_clamps_and_handles_zero_duration(self):
         self.assertEqual(WatchEntry("a.mp4").progress, 0.0)
@@ -264,6 +266,111 @@ class TestWatchStore(unittest.TestCase):
         self.assertEqual(self.store.watched_count_in(self.root / "Shows"), 0)
         reloaded = WatchStore(self.state_path)
         self.assertEqual(len(reloaded._entries), 6)
+
+    def test_custom_thresholds_and_configure_take_effect(self):
+        store = WatchStore(
+            self.state_path, watched_threshold=0.5, resume_min_seconds=10.0
+        )
+        self.assertEqual(store.watched_threshold, 0.5)
+        self.assertEqual(store.resume_min_seconds, 10.0)
+
+        media = self.root / "ep.mp4"
+        entry = store.update_progress(media, 500.0, 1000.0)
+        self.assertTrue(entry.watched)
+        self.assertEqual(store.resume_position(media), 0.0)
+
+        media2 = self.root / "ep2.mp4"
+        store.update_progress(media2, 6.0, 1000.0)
+        self.assertEqual(store.resume_position(media2), 0.0)
+
+        store.configure(watched_threshold=0.9, resume_min_seconds=5.0)
+        self.assertEqual(store.watched_threshold, 0.9)
+        self.assertEqual(store.resume_min_seconds, 5.0)
+        self.assertEqual(store.resume_position(media2), 6.0)
+
+        entry3 = store.update_progress(self.root / "ep3.mp4", 800.0, 1000.0)
+        self.assertFalse(entry3.watched)
+        entry4 = store.update_progress(self.root / "ep4.mp4", 900.0, 1000.0)
+        self.assertTrue(entry4.watched)
+
+        # configure with only one field leaves the other unchanged.
+        store.configure(resume_min_seconds=20.0)
+        self.assertEqual(store.watched_threshold, 0.9)
+        self.assertEqual(store.resume_min_seconds, 20.0)
+        store.configure(watched_threshold=0.6)
+        self.assertEqual(store.watched_threshold, 0.6)
+        self.assertEqual(store.resume_min_seconds, 20.0)
+        store.configure(watched_threshold=0.9, resume_min_seconds=5.0)
+        self.assertEqual(store.resume_position(media2), 6.0)
+
+    def test_all_entries_sorted_newest_first(self):
+        self.assertEqual(self.store.all_entries(), [])
+        with mock.patch("anidm.watch_state.time.time", return_value=100.0):
+            self.store.update_progress(self.root / "a.mp4", 10.0, 100.0)
+        with mock.patch("anidm.watch_state.time.time", return_value=300.0):
+            self.store.update_progress(self.root / "b.mp4", 20.0, 100.0)
+        with mock.patch("anidm.watch_state.time.time", return_value=200.0):
+            self.store.update_progress(self.root / "c.mp4", 30.0, 100.0)
+
+        entries = self.store.all_entries()
+        self.assertEqual(
+            [entry.path for entry in entries],
+            [
+                normalize_path(self.root / "b.mp4"),
+                normalize_path(self.root / "c.mp4"),
+                normalize_path(self.root / "a.mp4"),
+            ],
+        )
+        # Returned entries are copies of the internal state.
+        entries[0].watched = True
+        self.assertFalse(self.store.is_watched(self.root / "b.mp4"))
+
+    def test_remove_persists_and_reports_presence(self):
+        media = self.root / "ep.mp4"
+        self.assertFalse(self.store.remove(media))
+
+        self.store.update_progress(media, 12.0, 100.0)
+        self.assertTrue(self.store.remove(media))
+        self.assertFalse(self.store.remove(media))
+        self.assertIsNone(self.store.get(media))
+        self.assertIsNone(WatchStore(self.state_path).get(media))
+
+        self.store.update_progress(media, 12.0, 100.0)
+        self.assertTrue(self.store.remove(str(self.root / "sub" / ".." / "ep.mp4")))
+
+    def test_remove_folder_respects_boundaries_and_persists(self):
+        show = self.root / "Shows" / "Alpha"
+        other_prefix = self.root / "Shows" / "Alpha2"
+        movie = self.root / "Movies" / "Film.mp4"
+        self.store.update_progress(show / "e1.mp4", 10.0, 100.0)
+        self.store.update_progress(show / "nested" / "e2.mp4", 20.0, 100.0)
+        self.store.update_progress(other_prefix / "e3.mp4", 30.0, 100.0)
+        self.store.update_progress(movie, 40.0, 100.0)
+
+        self.assertEqual(self.store.remove_folder(show), 2)
+        self.assertEqual(self.store.remove_folder(show), 0)
+        self.assertIsNone(self.store.get(show / "e1.mp4"))
+        self.assertIsNone(self.store.get(show / "nested" / "e2.mp4"))
+        self.assertIsNotNone(self.store.get(other_prefix / "e3.mp4"))
+        self.assertIsNotNone(self.store.get(movie))
+
+        reloaded = WatchStore(self.state_path)
+        self.assertIsNone(reloaded.get(show / "e1.mp4"))
+        self.assertIsNotNone(reloaded.get(other_prefix / "e3.mp4"))
+        self.assertIsNotNone(reloaded.get(movie))
+
+    def test_clear_all_removes_everything_and_persists(self):
+        self.store.update_progress(self.root / "e1.mp4", 10.0, 100.0)
+        self.store.update_progress(self.root / "e2.mp4", 20.0, 100.0)
+        self.assertEqual(len(self.store.all_entries()), 2)
+
+        self.assertIsNone(self.store.clear_all())
+        self.assertEqual(self.store.all_entries(), [])
+        self.assertEqual(self.store.watched_count_in(self.root), 0)
+        self.assertEqual(WatchStore(self.state_path).all_entries(), [])
+        self.assertEqual(
+            json.loads(self.state_path.read_text(encoding="utf-8")), {}
+        )
 
 
 if __name__ == "__main__":

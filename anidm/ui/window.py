@@ -21,6 +21,7 @@ from ..downloads import DownloadManager
 from ..metadata.anilist import AniListClient, AnimeInfo
 from ..mpris import MprisMonitor
 from ..watch_state import WatchStore
+from .continue_view import ContinueView
 from .episode_page import EpisodePage
 from .home_view import HomeView
 from .library_view import LibraryView
@@ -68,13 +69,17 @@ class AniDmWindow(Adw.ApplicationWindow):
             layout=self.library_layout,
             audio=self.config.audio_default,
         )
-        self.watch_store = WatchStore()
+        self.watch_store = WatchStore(
+            watched_threshold=self.config.watched_threshold / 100.0,
+            resume_min_seconds=self.config.resume_min_seconds,
+        )
         self.mpris = MprisMonitor(
             self.watch_store,
             self.library_dir,
             on_update=lambda _entry: GLib.idle_add(self._on_watch_updated),
         )
-        self.mpris.start()
+        if self.config.track_watch_history:
+            self.mpris.start()
         self.connect("close-request", self._on_close_request)
         self.skip_delete_confirm = not self.config.confirm_delete
 
@@ -151,6 +156,10 @@ class AniDmWindow(Adw.ApplicationWindow):
         self.home = HomeView(self)
         self.view_stack.add_titled_with_icon(
             self.home, "home", "Home", "go-home-symbolic"
+        )
+        self.continue_view = ContinueView(self)
+        self.view_stack.add_titled_with_icon(
+            self.continue_view, "continue", "Continue", "document-open-recent-symbolic"
         )
         self.view_stack.add_titled_with_icon(box, "search", "Search", "system-search-symbolic")
 
@@ -235,24 +244,30 @@ class AniDmWindow(Adw.ApplicationWindow):
         self._cover_size = (int(width), int(height))
 
     def _on_child_activated(self, _flowbox, child):
-        anime = child.get_child().anime
-        m = meta.get_by_title(anime.title)
-        info = AnimeInfo(
-            anilist_id=m.get("anilist_id"),
-            title=anime.title,
-            romaji=anime.title,
-            english=anime.title,
-            year=m.get("year") or anime.year,
-            season=None,
-            episodes=m.get("episodes") or anime.episodes,
-            score=m.get("score"),
-            genres=m.get("genres") or [],
-            cover_url=m.get("cover_url"),
-            cover_url_large=m.get("cover_url"),
-            format=m.get("type"),
-            description=m.get("synopsis"),
-        )
-        passed_anime = anime if self.backend.supports_catalog else None
+        card = child.get_child()
+        anime = card.anime
+        prefilled = getattr(card, "info", None)
+        if prefilled is not None:
+            info = prefilled
+        else:
+            m = meta.get_by_title(anime.title)
+            info = AnimeInfo(
+                anilist_id=m.get("anilist_id"),
+                title=anime.title,
+                romaji=anime.title,
+                english=anime.title,
+                year=m.get("year") or anime.year,
+                season=None,
+                episodes=m.get("episodes") or anime.episodes,
+                score=m.get("score"),
+                genres=m.get("genres") or [],
+                cover_url=m.get("cover_url"),
+                cover_url_large=m.get("cover_url"),
+                format=m.get("type"),
+                description=m.get("synopsis"),
+            )
+        from_anilist = getattr(card, "from_anilist", False)
+        passed_anime = anime if (self.backend.supports_catalog and not from_anilist) else None
         self.navview.push(EpisodePage(self, info, anime=passed_anime))
         self._refresh_downloads()
 
@@ -260,6 +275,8 @@ class AniDmWindow(Adw.ApplicationWindow):
         name = self.view_stack.get_visible_child_name()
         if name == "library":
             self.library.refresh()
+        elif name == "continue":
+            self.continue_view.refresh()
         elif name == "home":
             self.home.ensure_loaded()
 
@@ -277,23 +294,54 @@ class AniDmWindow(Adw.ApplicationWindow):
 
     def _do_search(self, query):
         results = catalog.search(query)
-        animes = [
-            Anime(slug=r["session"], title=r["title"], episodes=None, year=None)
+        items = [
+            (Anime(slug=r["session"], title=r["title"], episodes=None, year=None), None, False)
             for r in results
         ]
-        if not animes:
+        backend_err = None
+        if not items:
             try:
                 animes = self.backend.search(query)
+                items = [(a, None, False) for a in animes]
             except Exception as e:
-                GLib.idle_add(self._on_search_error, str(e))
+                backend_err = str(e)
+
+        if not items:
+            try:
+                al_hits = self.anilist.search(query)
+                items = [
+                    (
+                        Anime(
+                            slug=str(info.anilist_id),
+                            title=info.title,
+                            episodes=info.episodes,
+                            year=info.year,
+                            anilist_id=info.anilist_id,
+                        ),
+                        info,
+                        True,
+                    )
+                    for info in al_hits
+                ]
+            except Exception as e:
+                msg = backend_err or str(e)
+                GLib.idle_add(self._on_search_error, msg)
                 return
-        GLib.idle_add(self._on_search_done, animes)
+
+        GLib.idle_add(self._on_search_done, items)
 
     def _on_search_done(self, results):
         self._clear_results()
         self._compute_cover_size()
-        for anime in results:
-            self.results.insert(self._make_card(anime), -1)
+        for item in results:
+            if isinstance(item, tuple):
+                anime, info, from_al = item
+            else:
+                anime, info, from_al = item, None, False
+            self.results.insert(
+                self._make_card(anime, prefilled_info=info, from_anilist=from_al),
+                -1,
+            )
         if results:
             self.search_stack.set_visible_child_name("results")
         else:
@@ -306,21 +354,24 @@ class AniDmWindow(Adw.ApplicationWindow):
         self._set_loading(False)
         self.toasts.add_toast(Adw.Toast(title=f"Search failed: {message}"))
 
-    def _make_card(self, anime):
+    def _make_card(self, anime, prefilled_info=None, from_anilist=False):
         w, h = 154, 220
-        m = meta.get_by_title(anime.title)
-        cover_url = m.get("cover_url")
-        score = m.get("score")
-        fmt = format_media_type(m.get("type"))
-        eps = m.get("episodes") or anime.episodes
-        genres = m.get("genres") or []
-        year = m.get("year") or anime.year
+        m = {} if prefilled_info is not None else meta.get_by_title(anime.title)
+        cover_url = prefilled_info.cover_url if prefilled_info else m.get("cover_url")
+        score = prefilled_info.score if prefilled_info else m.get("score")
+        raw_fmt = prefilled_info.format if prefilled_info else m.get("type")
+        fmt = format_media_type(raw_fmt)
+        eps = (prefilled_info.episodes if prefilled_info else m.get("episodes")) or anime.episodes
+        genres = (prefilled_info.genres if prefilled_info else m.get("genres")) or []
+        year = (prefilled_info.year if prefilled_info else m.get("year")) or anime.year
 
         poster = Gtk.Overlay()
         poster.add_css_class("poster-frame")
         poster.set_overflow(Gtk.Overflow.HIDDEN)
         poster.set_size_request(w, h)
         poster.set_halign(Gtk.Align.START)
+        poster.set_valign(Gtk.Align.START)
+        poster.set_vexpand(False)
 
         if cover_url:
             picture = Gtk.Picture()
@@ -330,12 +381,17 @@ class AniDmWindow(Adw.ApplicationWindow):
             poster.set_child(picture)
             self.cover_pool.submit(self._load_cover_url, cover_url, picture, w, h)
         else:
+            fallback = Gtk.Box()
+            fallback.set_size_request(w, h)
             icon = Gtk.Image(icon_name="video-x-generic-symbolic")
-            icon.set_pixel_size(64)
+            icon.set_pixel_size(56)
             icon.add_css_class("dim-label")
             icon.set_halign(Gtk.Align.CENTER)
             icon.set_valign(Gtk.Align.CENTER)
-            poster.set_child(icon)
+            icon.set_hexpand(True)
+            icon.set_vexpand(True)
+            fallback.append(icon)
+            poster.set_child(fallback)
 
         scrim = Gtk.Box()
         scrim.add_css_class("poster-scrim")
@@ -391,7 +447,65 @@ class AniDmWindow(Adw.ApplicationWindow):
         card.append(title)
         card.append(sub)
         card.anime = anime
+        card.info = prefilled_info
+        card.from_anilist = from_anilist
+
+        if prefilled_info is None and not cover_url:
+            self.cover_pool.submit(
+                self._enrich_search_card_from_anilist,
+                anime.title,
+                card,
+                poster,
+                sub,
+                w,
+                h,
+                score is None,
+                not badge_bits,
+            )
         return card
+
+    def _enrich_search_card_from_anilist(
+        self, title_str, card, poster, sub, w, h, need_score, need_fmt
+    ):
+        resolved = self.anilist.resolve_info(title_str)
+        if resolved is None:
+            return
+
+        def apply_meta():
+            card.info = resolved
+            if resolved.cover_url:
+                picture = Gtk.Picture()
+                picture.set_content_fit(Gtk.ContentFit.COVER)
+                picture.set_can_shrink(True)
+                picture.set_size_request(w, h)
+                poster.set_child(picture)
+                self.cover_pool.submit(self._load_cover_url, resolved.cover_url, picture, w, h)
+            if need_score and resolved.score:
+                score_pill = Gtk.Label(label=f"★ {resolved.score}%")
+                score_pill.add_css_class("score-badge")
+                score_pill.add_css_class(score_css_class(resolved.score))
+                score_pill.set_halign(Gtk.Align.END)
+                score_pill.set_valign(Gtk.Align.START)
+                score_pill.set_margin_top(8)
+                score_pill.set_margin_end(8)
+                poster.add_overlay(score_pill)
+            if need_fmt:
+                fmt = format_media_type(resolved.format)
+                bits = [b for b in (fmt, f"{resolved.episodes} ep" if resolved.episodes else "") if b]
+                if bits:
+                    fmt_pill = Gtk.Label(label=" · ".join(bits))
+                    fmt_pill.add_css_class("format-badge")
+                    fmt_pill.set_halign(Gtk.Align.START)
+                    fmt_pill.set_valign(Gtk.Align.END)
+                    fmt_pill.set_margin_bottom(8)
+                    fmt_pill.set_margin_start(8)
+                    poster.add_overlay(fmt_pill)
+            if resolved.genres and not sub.get_label():
+                sub.set_label(" · ".join(resolved.genres[:2]))
+                sub.set_visible(True)
+            return False
+
+        GLib.idle_add(apply_meta)
 
     @staticmethod
     def _scale_crop(pixbuf, tw, th):
@@ -424,7 +538,7 @@ class AniDmWindow(Adw.ApplicationWindow):
             return
         GLib.idle_add(picture.set_paintable, texture)
 
-    def _load_banner_url(self, url, picture, max_h=380):
+    def _load_banner_url(self, url, picture, max_h=380, target_w=None):
         if not url:
             return
         cache_file = COVER_CACHE / ("banner_" + hashlib.md5(url.encode()).hexdigest() + ".img")
@@ -440,7 +554,9 @@ class AniDmWindow(Adw.ApplicationWindow):
             loader.write(data)
             loader.close()
             pixbuf = loader.get_pixbuf()
-            if pixbuf.get_height() > max_h:
+            if target_w:
+                pixbuf = scale_crop(pixbuf, target_w, max_h)
+            elif pixbuf.get_height() > max_h:
                 pixbuf = scale_crop(pixbuf, max(960, int(max_h * 2.8)), max_h)
             texture = Gdk.Texture.new_for_pixbuf(pixbuf)
         except Exception:
@@ -617,6 +733,15 @@ class AniDmWindow(Adw.ApplicationWindow):
         self.manager.layout = self.library_layout
         self.manager.audio = self.config.audio_default
         self.mpris.library_dir = self.library_dir
+        self.watch_store.configure(
+            watched_threshold=self.config.watched_threshold / 100.0,
+            resume_min_seconds=self.config.resume_min_seconds,
+        )
+        if "track_watch_history" in kwargs:
+            if self.config.track_watch_history:
+                self.mpris.start()
+            else:
+                self.mpris.stop()
         if "backend" in kwargs:
             self._warm_active_backend()
         if "confirm_delete" in kwargs:
@@ -627,8 +752,26 @@ class AniDmWindow(Adw.ApplicationWindow):
                 page.reload_for_backend()
             else:
                 page.refresh_download_states()
+        visible = self.view_stack.get_visible_child_name()
+        if visible == "library":
+            self.library.refresh()
+        elif visible == "continue":
+            self.continue_view.refresh()
+        if any(k in kwargs for k in ("show_continue_on_home", "track_watch_history", "resume_min_seconds")):
+            if self.home._loaded_once:
+                self.home.load(force_refresh=False)
+
+    def clear_watch_history(self):
+        self.watch_store.clear_all()
+        self.toasts.add_toast(Adw.Toast(title="Watch history cleared."))
+        self.continue_view.refresh()
         if self.view_stack.get_visible_child_name() == "library":
             self.library.refresh()
+        if self.home._loaded_once:
+            self.home.load(force_refresh=False)
+        page = self.navview.get_visible_page()
+        if isinstance(page, EpisodePage):
+            page.refresh_download_states()
 
     def _on_open_preferences(self, _btn):
         PreferencesDialog(self).present(self)
@@ -642,8 +785,11 @@ class AniDmWindow(Adw.ApplicationWindow):
         page = self.navview.get_visible_page()
         if isinstance(page, EpisodePage):
             page.refresh_download_states()
-        elif self.view_stack.get_visible_child_name() == "library":
+        visible = self.view_stack.get_visible_child_name()
+        if visible == "library":
             self.library.refresh()
+        elif visible == "continue":
+            self.continue_view.refresh()
         return False
 
     def _refresh_catalog_if_stale(self):

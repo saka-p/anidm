@@ -40,6 +40,10 @@ class TestAppConfig(unittest.TestCase):
         self.assertEqual(cfg.player_command, "")
         self.assertTrue(cfg.confirm_delete)
         self.assertEqual(cfg.backend, "animepahe")
+        self.assertTrue(cfg.track_watch_history)
+        self.assertEqual(cfg.watched_threshold, 90)
+        self.assertEqual(cfg.resume_min_seconds, 5)
+        self.assertTrue(cfg.show_continue_on_home)
 
     def test_library_path_obj_expands_tilde(self):
         cfg = AppConfig(library_dir="~/Videos/ani-dm")
@@ -69,11 +73,54 @@ class TestLoadSaveConfig(unittest.TestCase):
             player_command="mpv --fs",
             confirm_delete=False,
             backend="ani-cli",
+            track_watch_history=False,
+            watched_threshold=75,
+            resume_min_seconds=10,
+            show_continue_on_home=False,
         )
         save_config(cfg, self.path)
         self.assertTrue(self.path.exists())
         self.assertEqual(load_config(self.path), cfg)
         self.assertEqual(load_config(self.path).backend, "ani-cli")
+        self.assertFalse(load_config(self.path).track_watch_history)
+        self.assertEqual(load_config(self.path).watched_threshold, 75)
+        self.assertEqual(load_config(self.path).resume_min_seconds, 10)
+        self.assertFalse(load_config(self.path).show_continue_on_home)
+
+    def test_watch_fields_clamp_and_fallback(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        cases = [
+            ({"watched_threshold": 10}, {"watched_threshold": 50}),
+            ({"watched_threshold": 150}, {"watched_threshold": 99}),
+            ({"watched_threshold": "90"}, {"watched_threshold": 90}),
+            ({"watched_threshold": True}, {"watched_threshold": 90}),
+            ({"watched_threshold": 49.5}, {"watched_threshold": 90}),
+            ({"resume_min_seconds": -5}, {"resume_min_seconds": 0}),
+            ({"resume_min_seconds": 999}, {"resume_min_seconds": 300}),
+            ({"resume_min_seconds": "5"}, {"resume_min_seconds": 5}),
+            ({"resume_min_seconds": False}, {"resume_min_seconds": 5}),
+            ({"resume_min_seconds": 2.5}, {"resume_min_seconds": 5}),
+        ]
+        for raw, expected in cases:
+            self.path.write_text(json.dumps(raw), encoding="utf-8")
+            got = load_config(self.path)
+            for key, value in expected.items():
+                self.assertEqual(getattr(got, key), value, msg=f"{raw} -> {key}")
+
+    def test_watch_booleans_fall_back_on_invalid_types(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(
+            json.dumps(
+                {
+                    "track_watch_history": "yes",
+                    "show_continue_on_home": 1,
+                }
+            ),
+            encoding="utf-8",
+        )
+        cfg = load_config(self.path)
+        self.assertTrue(cfg.track_watch_history)
+        self.assertTrue(cfg.show_continue_on_home)
 
     def test_roundtrip_valid_alternate_values(self):
         for layout in VALID_LAYOUTS:
@@ -130,6 +177,10 @@ class TestLoadSaveConfig(unittest.TestCase):
                     "player_mode": 7,
                     "player_command": {"cmd": "mpv"},
                     "confirm_delete": "yes",
+                    "track_watch_history": "yes",
+                    "watched_threshold": "ninety",
+                    "resume_min_seconds": "five",
+                    "show_continue_on_home": "yes",
                 }
             ),
             encoding="utf-8",
@@ -150,6 +201,10 @@ class TestLoadSaveConfig(unittest.TestCase):
         self.assertEqual(cfg.player_mode, "default")
         self.assertEqual(cfg.player_command, "")
         self.assertTrue(cfg.confirm_delete)
+        self.assertTrue(cfg.track_watch_history)
+        self.assertEqual(cfg.watched_threshold, 90)
+        self.assertEqual(cfg.resume_min_seconds, 5)
+        self.assertTrue(cfg.show_continue_on_home)
 
     def test_corrupt_json_returns_defaults(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -173,11 +228,29 @@ class TestLoadSaveConfig(unittest.TestCase):
             AppConfig(audio_default="fra"),
             AppConfig(player_mode="dvd"),
             AppConfig(backend="nope"),
+            AppConfig(watched_threshold=49),
+            AppConfig(watched_threshold=100),
+            AppConfig(watched_threshold="90"),
+            AppConfig(watched_threshold=True),
+            AppConfig(resume_min_seconds=-1),
+            AppConfig(resume_min_seconds=301),
+            AppConfig(resume_min_seconds="5"),
+            AppConfig(resume_min_seconds=False),
+            AppConfig(track_watch_history="yes"),
+            AppConfig(show_continue_on_home=1),
         ]
         for cfg in bad_cfgs:
             with self.assertRaises(ValueError):
                 save_config(cfg, self.path)
         self.assertFalse(self.path.exists())
+
+    def test_save_accepts_watch_field_boundaries(self):
+        for cfg in (
+            AppConfig(watched_threshold=50, resume_min_seconds=0),
+            AppConfig(watched_threshold=99, resume_min_seconds=300),
+        ):
+            save_config(cfg, self.path)
+            self.assertEqual(load_config(self.path), cfg)
 
     def test_atomic_save_leaves_no_temp_files(self):
         cfg = AppConfig(library_layout="flat")

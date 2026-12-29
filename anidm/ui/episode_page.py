@@ -290,6 +290,42 @@ class EpisodePage(Adw.NavigationPage):
             )
         if info.anilist_id:
             threading.Thread(target=self._load_relations, daemon=True).start()
+        if not info.cover_url or not info.description or not getattr(info, "banner_url", None):
+            threading.Thread(target=self._enrich_from_anilist, daemon=True).start()
+
+    def _enrich_from_anilist(self):
+        lookup = self.info.english or self.info.romaji or self.info.title
+        if not lookup:
+            return
+        resolved = self.window.anilist.resolve_info(lookup)
+        if resolved is None:
+            return
+
+        def apply_resolved():
+            had_id = bool(self.info.anilist_id)
+            if not self.info.anilist_id:
+                self.info.anilist_id = resolved.anilist_id
+            if not self.info.cover_url and resolved.cover_url:
+                self.info.cover_url = resolved.cover_url
+                self.info.cover_url_large = resolved.cover_url_large or resolved.cover_url
+                threading.Thread(target=self._load_detail_cover, daemon=True).start()
+            if not getattr(self.info, "banner_url", None) and resolved.banner_url:
+                self.info.banner_url = resolved.banner_url
+                self.window.cover_pool.submit(
+                    self.window._load_banner_url, resolved.banner_url, self._banner_picture, 276
+                )
+            elif not getattr(self.info, "banner_url", None) and not self.info.cover_url and resolved.cover_url_large:
+                self.window.cover_pool.submit(
+                    self.window._load_banner_url, resolved.cover_url_large, self._banner_picture, 276
+                )
+            if not self.info.description and resolved.description:
+                self.info.description = resolved.description
+                self.synopsis.set_markup(self._clean_summary(resolved.description))
+            if not had_id and self.info.anilist_id:
+                threading.Thread(target=self._load_relations, daemon=True).start()
+            return False
+
+        GLib.idle_add(apply_resolved)
 
     def _load_relations(self):
         try:

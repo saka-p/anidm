@@ -7,14 +7,18 @@ from pathlib import Path
 from unittest import mock
 
 from anidm.metadata.anilist import (
+    EXTRA_HOME_FEEDS,
     HOME_CACHE_MAX_AGE,
     HOME_CACHE_PATH,
+    HOME_EXTRA_CACHE_PATH,
+    HOME_EXTRA_QUERY,
     HOME_QUERY,
     HOME_RECS_CACHE_PATH,
     RECOMMENDATIONS_QUERY,
     AniListClient,
     AnimeInfo,
     current_anime_season,
+    next_anime_season,
 )
 
 
@@ -529,6 +533,71 @@ class QueryShapeTests(unittest.TestCase):
         self.assertIn("recommendations(perPage: 8, sort: RATING_DESC)", RECOMMENDATIONS_QUERY)
         self.assertIn("rating", RECOMMENDATIONS_QUERY)
         self.assertIn("mediaRecommendation", RECOMMENDATIONS_QUERY)
+
+
+class ExtraHomeAndResolveTests(unittest.TestCase):
+    def test_next_anime_season_rollover(self):
+        self.assertEqual(next_anime_season(datetime.date(2026, 2, 1)), ("SPRING", 2026))
+        self.assertEqual(next_anime_season(datetime.date(2026, 5, 1)), ("SUMMER", 2026))
+        self.assertEqual(next_anime_season(datetime.date(2026, 8, 1)), ("FALL", 2026))
+        self.assertEqual(next_anime_season(datetime.date(2026, 11, 1)), ("WINTER", 2027))
+
+    def test_get_extra_home_feeds_and_cache(self):
+        client = AniListClient()
+        payload = {
+            "data": {
+                name: {"media": [make_media(idx + 1, romaji=f"Show {name}")]}
+                for idx, name in enumerate(EXTRA_HOME_FEEDS)
+            }
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_path = Path(tmp) / "extra.json"
+            with mock.patch(
+                "anidm.metadata.anilist.requests.post",
+                return_value=FakeResponse(payload),
+            ) as post:
+                feeds = client.get_extra_home_feeds(cache_path=cache_path)
+                self.assertEqual(set(feeds.keys()), set(EXTRA_HOME_FEEDS))
+                self.assertEqual(post.call_count, 1)
+
+                feeds2 = client.get_extra_home_feeds(cache_path=cache_path)
+                self.assertEqual(post.call_count, 1)
+                self.assertEqual(feeds2["movies"][0].title, "Show movies")
+
+    def test_resolve_info_caches_hits_and_misses(self):
+        client = AniListClient()
+        sample = AnimeInfo(
+            anilist_id=12345,
+            title="Spirit Circle",
+            romaji="Spirit Circle",
+            english="Spirit Circle",
+            year=2027,
+            season="WINTER",
+            episodes=12,
+            score=84,
+            genres=["Drama", "Sci-Fi"],
+            cover_url="https://example.com/sc.jpg",
+            cover_url_large="https://example.com/sc_xl.jpg",
+            format="TV",
+            description="desc",
+            banner_url="https://example.com/sc_banner.jpg",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_path = Path(tmp) / "titles.json"
+            with mock.patch.object(client, "search", return_value=[sample]) as search:
+                got = client.resolve_info("Spirit Circle", cache_path=cache_path)
+                self.assertIsNotNone(got)
+                self.assertEqual(got.anilist_id, 12345)
+                self.assertEqual(search.call_count, 1)
+
+                got2 = client.resolve_info("Spirit Circle", cache_path=cache_path)
+                self.assertEqual(got2.anilist_id, 12345)
+                self.assertEqual(search.call_count, 1)
+
+            with mock.patch.object(client, "search", return_value=[]) as search_miss:
+                self.assertIsNone(client.resolve_info("Unknown Show XYZ", cache_path=cache_path))
+                self.assertIsNone(client.resolve_info("Unknown Show XYZ", cache_path=cache_path))
+                self.assertEqual(search_miss.call_count, 1)
 
 
 if __name__ == "__main__":
