@@ -69,21 +69,21 @@ class HomeView(Gtk.Box):
         retry_btn.connect("clicked", lambda _b: self.load(force_refresh=True))
         self.error_page.set_child(retry_btn)
 
-        self.content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=28)
-        self.content_box.set_margin_top(16)
-        self.content_box.set_margin_bottom(36)
+        self.content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=22)
+        self.content_box.set_margin_top(14)
+        self.content_box.set_margin_bottom(28)
         self.content_box.set_margin_start(20)
         self.content_box.set_margin_end(20)
 
         self.hero_slot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.content_box.append(self.hero_slot)
 
-        self.dynamic_shelves = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=28)
+        self.dynamic_shelves = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=22)
         self.content_box.append(self.dynamic_shelves)
 
         clamp = Adw.Clamp()
-        clamp.set_maximum_size(1240)
-        clamp.set_tightening_threshold(900)
+        clamp.set_maximum_size(1520)
+        clamp.set_tightening_threshold(1100)
         clamp.set_child(self.content_box)
 
         scroller = Gtk.ScrolledWindow()
@@ -483,9 +483,9 @@ class HomeView(Gtk.Box):
         titles.append(title_lbl)
         titles.append(sub_lbl)
 
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         row.set_margin_top(4)
-        row.set_margin_bottom(12)
+        row.set_margin_bottom(10)
         row.set_margin_start(2)
         row.set_margin_end(2)
 
@@ -683,7 +683,6 @@ class HomeView(Gtk.Box):
         title.set_ellipsize(Pango.EllipsizeMode.END)
         title.set_max_width_chars(17)
         title.set_width_chars(17)
-        title.set_size_request(CARD_W, 38)
         title.set_valign(Gtk.Align.START)
 
         if info.genres:
@@ -693,7 +692,7 @@ class HomeView(Gtk.Box):
         else:
             sub_text = ""
 
-        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
         inner.set_size_request(CARD_W, -1)
         inner.append(poster)
         inner.append(title)
