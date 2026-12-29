@@ -14,10 +14,11 @@ from gi.repository import Adw, GLib, Gtk, Pango
 from ..library import scan_library
 from ..metadata.anilist import current_anime_season
 from .episode_page import EpisodePage
-from .widgets import format_timestamp
+from .widgets import format_media_type, format_timestamp, score_css_class
 
-HERO_HEIGHT = 330
+HERO_HEIGHT = 365
 CARD_W, CARD_H = 154, 220
+WIDE_W, WIDE_H = 272, 156
 HERO_ROTATE_SECONDS = 9
 
 
@@ -30,17 +31,6 @@ def _clean_synopsis(desc):
     text = re.sub(r"\(Source:.*?\)", "", text, flags=re.IGNORECASE | re.DOTALL)
     text = re.sub(r"\s+", " ", text)
     return text.strip()
-
-
-def _format_label(fmt):
-    return {
-        "TV": "TV",
-        "TV_SHORT": "Short",
-        "MOVIE": "Movie",
-        "OVA": "OVA",
-        "ONA": "ONA",
-        "SPECIAL": "Special",
-    }.get((fmt or "").upper(), fmt or "")
 
 
 class HomeView(Gtk.Box):
@@ -81,7 +71,7 @@ class HomeView(Gtk.Box):
 
         self.content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=28)
         self.content_box.set_margin_top(16)
-        self.content_box.set_margin_bottom(32)
+        self.content_box.set_margin_bottom(36)
         self.content_box.set_margin_start(20)
         self.content_box.set_margin_end(20)
 
@@ -159,7 +149,7 @@ class HomeView(Gtk.Box):
                     ts,
                     info,
                     watched / float(count),
-                    f"{watched}/{count} watched",
+                    f"{watched}/{count} episodes watched",
                 ))
 
         in_progress.sort(key=lambda t: t[0], reverse=True)
@@ -179,7 +169,6 @@ class HomeView(Gtk.Box):
     def _fetch_all(self, force_refresh):
         try:
             feeds = self.window.anilist.get_home_feeds(force_refresh=force_refresh)
-            # If cache came from before banner_url existed, refresh once automatically.
             if (
                 not force_refresh
                 and feeds.get("trending")
@@ -223,8 +212,7 @@ class HomeView(Gtk.Box):
                 seen.add(item.anilist_id)
                 pool.append(item)
         with_banners = [x for x in pool if getattr(x, "banner_url", None)]
-        chosen = with_banners[:5] if len(with_banners) >= 3 else pool[:5]
-        return chosen
+        return with_banners[:5] if len(with_banners) >= 3 else pool[:5]
 
     def _on_loaded(self, feeds, recs, continue_items=None):
         self._loading = False
@@ -235,31 +223,28 @@ class HomeView(Gtk.Box):
         self._hero_index = 0
         self._build_hero()
 
-        child = self.dynamic_shelves.get_first_child()
-        while child is not None:
-            self.dynamic_shelves.remove(child)
-            child = self.dynamic_shelves.get_first_child()
+        self._clear_box(self.dynamic_shelves)
 
         if continue_items:
-            self.dynamic_shelves.append(
-                self._build_continue_shelf(continue_items)
-            )
+            self.dynamic_shelves.append(self._build_continue_shelf(continue_items))
 
         season_name, year = current_anime_season()
         season_title = f"New This Season · {season_name.capitalize()} {year}"
 
         shelves = []
         if recs:
-            shelves.append(("Because You Watched", "Picked from your library and watch history", recs))
+            shelves.append(("Because You Watched", "Picked from your library and watch history", recs, False))
         if feeds.get("seasonal"):
-            shelves.append((season_title, "Popular airing anime right now", feeds["seasonal"]))
+            shelves.append((season_title, "Popular airing anime right now", feeds["seasonal"], False))
         if feeds.get("trending"):
-            shelves.append(("Trending Now", "Most talked-about shows this week", feeds["trending"]))
+            shelves.append(("Trending Now", "Most talked-about shows this week", feeds["trending"], True))
         if feeds.get("popular"):
-            shelves.append(("Top Rated", "Highest-scored fan favorites", feeds["popular"]))
+            shelves.append(("Top Rated", "Highest-scored fan favorites", feeds["popular"], False))
 
-        for title, subtitle, items in shelves:
-            self.dynamic_shelves.append(self._build_shelf(title, subtitle, items))
+        for title, subtitle, items, ranked in shelves:
+            self.dynamic_shelves.append(
+                self._build_shelf(title, subtitle, items, ranked=ranked)
+            )
 
         self.stack.set_visible_child_name("content")
         self._start_hero_timer()
@@ -299,9 +284,9 @@ class HomeView(Gtk.Box):
         left.set_valign(Gtk.Align.END)
         left.set_halign(Gtk.Align.START)
         left.set_hexpand(True)
-        left.set_margin_top(24)
-        left.set_margin_bottom(24)
-        left.set_margin_start(28)
+        left.set_margin_top(26)
+        left.set_margin_bottom(26)
+        left.set_margin_start(30)
         left.set_margin_end(20)
 
         self._hero_eyebrow = Gtk.Label(xalign=0)
@@ -328,7 +313,7 @@ class HomeView(Gtk.Box):
         self._hero_desc.set_max_width_chars(56)
 
         cta_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        cta_row.set_margin_top(6)
+        cta_row.set_margin_top(8)
 
         cta_inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         cta_inner.append(Gtk.Image(icon_name="media-playback-start-symbolic"))
@@ -357,8 +342,8 @@ class HomeView(Gtk.Box):
         right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         right.set_valign(Gtk.Align.END)
         right.set_halign(Gtk.Align.END)
-        right.set_margin_bottom(24)
-        right.set_margin_end(24)
+        right.set_margin_bottom(26)
+        right.set_margin_end(26)
 
         controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         controls.set_halign(Gtk.Align.END)
@@ -412,7 +397,7 @@ class HomeView(Gtk.Box):
         bits = []
         if info.score:
             bits.append(f"★ {info.score}%")
-        fmt = _format_label(info.format)
+        fmt = format_media_type(info.format)
         if fmt:
             bits.append(fmt)
         if info.episodes:
@@ -475,16 +460,15 @@ class HomeView(Gtk.Box):
                 EpisodePage(self.window, self._hero_items[self._hero_index])
             )
 
-    def _scroll_shelf(self, scroller, direction):
+    def _scroll_shelf(self, scroller, direction, step_px):
         adj = scroller.get_hadjustment()
-        step = (CARD_W + 14) * 3
         target = max(
             adj.get_lower(),
-            min(adj.get_upper() - adj.get_page_size(), adj.get_value() + direction * step),
+            min(adj.get_upper() - adj.get_page_size(), adj.get_value() + direction * step_px),
         )
         adj.set_value(target)
 
-    def _build_shelf_shell(self, title, subtitle):
+    def _build_shelf_shell(self, title, subtitle, min_height, step_px):
         section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
 
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -510,7 +494,7 @@ class HomeView(Gtk.Box):
         scroller.set_overlay_scrolling(True)
         scroller.set_kinetic_scrolling(True)
         scroller.set_propagate_natural_height(True)
-        scroller.set_min_content_height(CARD_H + 86)
+        scroller.set_min_content_height(min_height)
         scroller.set_child(row)
 
         nav = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -520,14 +504,14 @@ class HomeView(Gtk.Box):
         prev_btn.add_css_class("flat")
         prev_btn.add_css_class("shelf-arrow")
         prev_btn.set_tooltip_text("Scroll left")
-        prev_btn.connect("clicked", lambda _b: self._scroll_shelf(scroller, -1))
+        prev_btn.connect("clicked", lambda _b: self._scroll_shelf(scroller, -1, step_px))
 
         next_btn = Gtk.Button(icon_name="go-next-symbolic")
         next_btn.add_css_class("circular")
         next_btn.add_css_class("flat")
         next_btn.add_css_class("shelf-arrow")
         next_btn.set_tooltip_text("Scroll right")
-        next_btn.connect("clicked", lambda _b: self._scroll_shelf(scroller, 1))
+        next_btn.connect("clicked", lambda _b: self._scroll_shelf(scroller, 1, step_px))
 
         nav.append(prev_btn)
         nav.append(next_btn)
@@ -542,24 +526,93 @@ class HomeView(Gtk.Box):
         section, row = self._build_shelf_shell(
             "Continue Watching",
             "Pick up right where you left off",
+            min_height=WIDE_H + 28,
+            step_px=(WIDE_W + 14) * 2,
         )
         for info, progress, status_text in continue_items:
-            row.append(
-                self._make_card(
-                    info,
-                    progress=progress,
-                    subtitle_override=status_text,
-                )
+            row.append(self._make_wide_card(info, progress, status_text))
+        return section
+
+    def _make_wide_card(self, info, progress, status_text):
+        frame = Gtk.Overlay()
+        frame.add_css_class("wide-card-frame")
+        frame.set_overflow(Gtk.Overflow.HIDDEN)
+        frame.set_size_request(WIDE_W, WIDE_H)
+
+        art_url = getattr(info, "banner_url", None) or info.cover_url_large or info.cover_url
+        if art_url:
+            picture = Gtk.Picture()
+            picture.set_content_fit(Gtk.ContentFit.COVER)
+            picture.set_can_shrink(True)
+            picture.set_size_request(WIDE_W, WIDE_H)
+            frame.set_child(picture)
+            self.window.cover_pool.submit(
+                self.window._load_banner_url, art_url, picture
             )
+        else:
+            icon = Gtk.Image(icon_name="video-x-generic-symbolic")
+            icon.set_pixel_size(48)
+            icon.add_css_class("dim-label")
+            frame.set_child(icon)
+
+        scrim = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        scrim.add_css_class("wide-card-scrim")
+        scrim.set_hexpand(True)
+        scrim.set_vexpand(True)
+
+        text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        text_box.set_valign(Gtk.Align.END)
+        text_box.set_hexpand(True)
+        text_box.set_margin_start(12)
+        text_box.set_margin_bottom(14)
+
+        title = Gtk.Label(label=info.title or info.romaji or "", xalign=0)
+        title.add_css_class("wide-card-title")
+        title.set_ellipsize(Pango.EllipsizeMode.END)
+        title.set_max_width_chars(24)
+
+        sub = Gtk.Label(label=status_text, xalign=0)
+        sub.add_css_class("wide-card-sub")
+        text_box.append(title)
+        text_box.append(sub)
+
+        play_icon = Gtk.Image(icon_name="media-playback-start-symbolic")
+        play_icon.add_css_class("wide-play-badge")
+        play_icon.set_valign(Gtk.Align.END)
+        play_icon.set_margin_end(12)
+        play_icon.set_margin_bottom(14)
+
+        scrim.append(text_box)
+        scrim.append(play_icon)
+        frame.add_overlay(scrim)
+
+        bar = Gtk.ProgressBar()
+        bar.set_fraction(max(0.04, min(1.0, progress)))
+        bar.add_css_class("continue-bar")
+        bar.set_valign(Gtk.Align.END)
+        bar.set_hexpand(True)
+        frame.add_overlay(bar)
+
+        btn = Gtk.Button()
+        btn.add_css_class("flat")
+        btn.add_css_class("home-card")
+        btn.set_child(frame)
+        btn.set_tooltip_text(f"{info.title or info.romaji} · {status_text}")
+        btn.connect("clicked", self._on_card_clicked, info)
+        return btn
+
+    def _build_shelf(self, title, subtitle, items, ranked=False):
+        section, row = self._build_shelf_shell(
+            title,
+            subtitle,
+            min_height=CARD_H + 88,
+            step_px=(CARD_W + 14) * 3,
+        )
+        for idx, info in enumerate(items, start=1):
+            row.append(self._make_card(info, rank=idx if ranked else None))
         return section
 
-    def _build_shelf(self, title, subtitle, items):
-        section, row = self._build_shelf_shell(title, subtitle)
-        for info in items:
-            row.append(self._make_card(info))
-        return section
-
-    def _make_card(self, info, progress=None, subtitle_override=None):
+    def _make_card(self, info, rank=None):
         poster = Gtk.Overlay()
         poster.add_css_class("poster-frame")
         poster.set_overflow(Gtk.Overflow.HIDDEN)
@@ -585,33 +638,42 @@ class HomeView(Gtk.Box):
             icon.set_vexpand(True)
             poster.set_child(icon)
 
+        scrim = Gtk.Box()
+        scrim.add_css_class("poster-scrim")
+        scrim.set_hexpand(True)
+        scrim.set_vexpand(True)
+        scrim.set_can_target(False)
+        poster.add_overlay(scrim)
+
+        if rank is not None and rank <= 10:
+            rank_pill = Gtk.Label(label=f"#{rank}")
+            rank_pill.add_css_class("rank-badge")
+            rank_pill.set_halign(Gtk.Align.START)
+            rank_pill.set_valign(Gtk.Align.START)
+            rank_pill.set_margin_top(8)
+            rank_pill.set_margin_start(8)
+            poster.add_overlay(rank_pill)
+
         if info.score:
             score_pill = Gtk.Label(label=f"★ {info.score}%")
             score_pill.add_css_class("score-badge")
+            score_pill.add_css_class(score_css_class(info.score))
             score_pill.set_halign(Gtk.Align.END)
             score_pill.set_valign(Gtk.Align.START)
             score_pill.set_margin_top(8)
             score_pill.set_margin_end(8)
             poster.add_overlay(score_pill)
 
-        if progress is not None:
-            bar = Gtk.ProgressBar()
-            bar.set_fraction(max(0.03, min(1.0, progress)))
-            bar.add_css_class("continue-bar")
-            bar.set_valign(Gtk.Align.END)
-            bar.set_hexpand(True)
-            poster.add_overlay(bar)
-        else:
-            fmt = _format_label(info.format)
-            badge_bits = [b for b in (fmt, f"{info.episodes} ep" if info.episodes else "") if b]
-            if badge_bits:
-                fmt_pill = Gtk.Label(label=" · ".join(badge_bits))
-                fmt_pill.add_css_class("format-badge")
-                fmt_pill.set_halign(Gtk.Align.START)
-                fmt_pill.set_valign(Gtk.Align.END)
-                fmt_pill.set_margin_bottom(8)
-                fmt_pill.set_margin_start(8)
-                poster.add_overlay(fmt_pill)
+        fmt = format_media_type(info.format)
+        badge_bits = [b for b in (fmt, f"{info.episodes} ep" if info.episodes else "") if b]
+        if badge_bits:
+            fmt_pill = Gtk.Label(label=" · ".join(badge_bits))
+            fmt_pill.add_css_class("format-badge")
+            fmt_pill.set_halign(Gtk.Align.START)
+            fmt_pill.set_valign(Gtk.Align.END)
+            fmt_pill.set_margin_bottom(8)
+            fmt_pill.set_margin_start(8)
+            poster.add_overlay(fmt_pill)
 
         title = Gtk.Label(label=info.title or info.romaji or "", xalign=0, yalign=0)
         title.add_css_class("card-title")
@@ -624,9 +686,7 @@ class HomeView(Gtk.Box):
         title.set_size_request(CARD_W, 38)
         title.set_valign(Gtk.Align.START)
 
-        if subtitle_override:
-            sub_text = subtitle_override
-        elif info.genres:
+        if info.genres:
             sub_text = " · ".join(info.genres[:2])
         elif info.year:
             sub_text = str(info.year)

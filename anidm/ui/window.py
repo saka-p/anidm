@@ -25,7 +25,16 @@ from .episode_page import EpisodePage
 from .home_view import HomeView
 from .library_view import LibraryView
 from .preferences import PreferencesDialog
-from .widgets import COVER_CACHE, COVER_H, COVER_MARGIN, COVER_W, ProgressRing, scale_crop
+from .widgets import (
+    COVER_CACHE,
+    COVER_H,
+    COVER_MARGIN,
+    COVER_W,
+    ProgressRing,
+    format_media_type,
+    scale_crop,
+    score_css_class,
+)
 
 
 class AniDmWindow(Adw.ApplicationWindow):
@@ -70,35 +79,74 @@ class AniDmWindow(Adw.ApplicationWindow):
         self.skip_delete_confirm = not self.config.confirm_delete
 
         self.search_entry = Gtk.SearchEntry()
-        self.search_entry.set_placeholder_text("Search anime…")
+        self.search_entry.set_placeholder_text("Search anime by title…")
+        self.search_entry.set_hexpand(True)
         self.search_entry.connect("activate", self._on_search)
 
-        self.spinner = Gtk.Spinner()
+        search_bar_clamp = Adw.Clamp()
+        search_bar_clamp.set_maximum_size(640)
+        search_bar_clamp.set_child(self.search_entry)
+
+        self.spinner = Adw.Spinner()
+        self.spinner.set_size_request(28, 28)
+        self.spinner.set_halign(Gtk.Align.CENTER)
+        self.spinner.set_visible(False)
 
         self.results = Gtk.FlowBox()
         self.results.set_selection_mode(Gtk.SelectionMode.NONE)
         self.results.set_valign(Gtk.Align.START)
         self.results.set_homogeneous(True)
-        self.results.set_column_spacing(12)
-        self.results.set_row_spacing(12)
+        self.results.set_column_spacing(14)
+        self.results.set_row_spacing(18)
         self.results.set_min_children_per_line(2)
         self.results.set_max_children_per_line(999)
         self.results.connect("child-activated", self._on_child_activated)
 
+        results_clamp = Adw.Clamp()
+        results_clamp.set_maximum_size(1240)
+        results_clamp.set_tightening_threshold(900)
+        results_clamp.set_child(self.results)
+
         scroller = Gtk.ScrolledWindow()
-        scroller.set_child(self.results)
+        scroller.set_child(results_clamp)
         scroller.set_vexpand(True)
 
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        box.set_margin_top(12)
-        box.set_margin_bottom(12)
-        box.set_margin_start(12)
-        box.set_margin_end(12)
-        box.append(self.search_entry)
+        quick_box = Gtk.FlowBox()
+        quick_box.set_selection_mode(Gtk.SelectionMode.NONE)
+        quick_box.set_halign(Gtk.Align.CENTER)
+        quick_box.set_column_spacing(8)
+        quick_box.set_row_spacing(8)
+        quick_box.set_max_children_per_line(6)
+        for q_label in ("Frieren", "Re:ZERO", "Cyberpunk", "Apothecary", "Chainsaw Man", "Dandadan"):
+            chip = Gtk.Button(label=q_label)
+            chip.add_css_class("pill")
+            chip.add_css_class("search-chip")
+            chip.connect("clicked", self._on_quick_search, q_label)
+            quick_box.append(chip)
+
+        self.search_empty = Adw.StatusPage()
+        self.search_empty.set_icon_name("system-search-symbolic")
+        self.search_empty.set_title("Find Your Next Anime")
+        self.search_empty.set_description("Search the catalog by title, or jump in with a quick pick.")
+        self.search_empty.set_child(quick_box)
+
+        self.search_stack = Gtk.Stack()
+        self.search_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.search_stack.set_vexpand(True)
+        self.search_stack.add_named(self.search_empty, "empty")
+        self.search_stack.add_named(scroller, "results")
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        box.set_margin_top(16)
+        box.set_margin_bottom(16)
+        box.set_margin_start(16)
+        box.set_margin_end(16)
+        box.append(search_bar_clamp)
         box.append(self.spinner)
-        box.append(scroller)
+        box.append(self.search_stack)
 
         self.view_stack = Adw.ViewStack()
+        self.view_stack.add_css_class("app-backdrop")
         self.home = HomeView(self)
         self.view_stack.add_titled_with_icon(
             self.home, "home", "Home", "go-home-symbolic"
@@ -214,9 +262,14 @@ class AniDmWindow(Adw.ApplicationWindow):
         elif name == "home":
             self.home.ensure_loaded()
 
+    def _on_quick_search(self, _btn, query):
+        self.search_entry.set_text(query)
+        self._on_search(self.search_entry)
+
     def _on_search(self, entry):
         query = entry.get_text().strip()
         if not query:
+            self.search_stack.set_visible_child_name("empty")
             return
         self._set_loading(True)
         threading.Thread(target=self._do_search, args=(query,), daemon=True).start()
@@ -240,6 +293,12 @@ class AniDmWindow(Adw.ApplicationWindow):
         self._compute_cover_size()
         for anime in results:
             self.results.insert(self._make_card(anime), -1)
+        if results:
+            self.search_stack.set_visible_child_name("results")
+        else:
+            self.search_empty.set_title("No Matches Found")
+            self.search_empty.set_description("Try a different spelling or romaji title.")
+            self.search_stack.set_visible_child_name("empty")
         self._set_loading(False)
 
     def _on_search_error(self, message):
@@ -247,42 +306,89 @@ class AniDmWindow(Adw.ApplicationWindow):
         self.toasts.add_toast(Adw.Toast(title=f"Search failed: {message}"))
 
     def _make_card(self, anime):
-        w, h = self._cover_size
-        cover_url = meta.get_by_title(anime.title).get("cover_url")
+        w, h = 154, 220
+        m = meta.get_by_title(anime.title)
+        cover_url = m.get("cover_url")
+        score = m.get("score")
+        fmt = format_media_type(m.get("type"))
+        eps = m.get("episodes") or anime.episodes
+        genres = m.get("genres") or []
+        year = m.get("year") or anime.year
 
-        cover_wrap = Gtk.Box()
-        cover_wrap.add_css_class("cover")
-        cover_wrap.set_overflow(Gtk.Overflow.HIDDEN)
-        cover_wrap.set_size_request(w, h)
-        cover_wrap.set_halign(Gtk.Align.CENTER)
+        poster = Gtk.Overlay()
+        poster.add_css_class("poster-frame")
+        poster.set_overflow(Gtk.Overflow.HIDDEN)
+        poster.set_size_request(w, h)
+        poster.set_halign(Gtk.Align.START)
 
         if cover_url:
             picture = Gtk.Picture()
+            picture.set_content_fit(Gtk.ContentFit.COVER)
+            picture.set_can_shrink(True)
             picture.set_size_request(w, h)
-            cover_wrap.append(picture)
+            poster.set_child(picture)
             self.cover_pool.submit(self._load_cover_url, cover_url, picture, w, h)
         else:
             icon = Gtk.Image(icon_name="video-x-generic-symbolic")
-            icon.set_pixel_size(96)
+            icon.set_pixel_size(64)
             icon.add_css_class("dim-label")
             icon.set_halign(Gtk.Align.CENTER)
             icon.set_valign(Gtk.Align.CENTER)
-            cover_wrap.append(icon)
+            poster.set_child(icon)
 
-        title = Gtk.Label(label=anime.title)
+        scrim = Gtk.Box()
+        scrim.add_css_class("poster-scrim")
+        scrim.set_hexpand(True)
+        scrim.set_vexpand(True)
+        scrim.set_can_target(False)
+        poster.add_overlay(scrim)
+
+        if score:
+            score_pill = Gtk.Label(label=f"★ {score}%")
+            score_pill.add_css_class("score-badge")
+            score_pill.add_css_class(score_css_class(score))
+            score_pill.set_halign(Gtk.Align.END)
+            score_pill.set_valign(Gtk.Align.START)
+            score_pill.set_margin_top(8)
+            score_pill.set_margin_end(8)
+            poster.add_overlay(score_pill)
+
+        badge_bits = [b for b in (fmt, f"{eps} ep" if eps else "") if b]
+        if badge_bits:
+            fmt_pill = Gtk.Label(label=" · ".join(badge_bits))
+            fmt_pill.add_css_class("format-badge")
+            fmt_pill.set_halign(Gtk.Align.START)
+            fmt_pill.set_valign(Gtk.Align.END)
+            fmt_pill.set_margin_bottom(8)
+            fmt_pill.set_margin_start(8)
+            poster.add_overlay(fmt_pill)
+
+        title = Gtk.Label(label=anime.title, xalign=0, yalign=0)
+        title.add_css_class("card-title")
         title.set_wrap(True)
+        title.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
         title.set_lines(2)
         title.set_ellipsize(Pango.EllipsizeMode.END)
-        title.set_justify(Gtk.Justification.CENTER)
-        title.set_max_width_chars(18)
-        title.set_width_chars(18)
+        title.set_max_width_chars(17)
+        title.set_width_chars(17)
+        title.set_size_request(w, 38)
         title.set_valign(Gtk.Align.START)
-        title.set_size_request(-1, 40)
 
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        card.set_hexpand(True)
-        card.append(cover_wrap)
+        sub_text = " · ".join(genres[:2]) if genres else (str(year) if year else "")
+        sub = Gtk.Label(label=sub_text, xalign=0)
+        sub.add_css_class("dim-label")
+        sub.add_css_class("caption")
+        sub.set_ellipsize(Pango.EllipsizeMode.END)
+        sub.set_max_width_chars(19)
+        sub.set_visible(bool(sub_text))
+
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        card.add_css_class("home-card")
+        card.set_halign(Gtk.Align.CENTER)
+        card.set_size_request(w, -1)
+        card.append(poster)
         card.append(title)
+        card.append(sub)
         card.anime = anime
         return card
 
@@ -317,7 +423,7 @@ class AniDmWindow(Adw.ApplicationWindow):
             return
         GLib.idle_add(picture.set_paintable, texture)
 
-    def _load_banner_url(self, url, picture):
+    def _load_banner_url(self, url, picture, max_h=380):
         if not url:
             return
         cache_file = COVER_CACHE / ("banner_" + hashlib.md5(url.encode()).hexdigest() + ".img")
@@ -332,7 +438,10 @@ class AniDmWindow(Adw.ApplicationWindow):
             loader = GdkPixbuf.PixbufLoader()
             loader.write(data)
             loader.close()
-            texture = Gdk.Texture.new_for_pixbuf(loader.get_pixbuf())
+            pixbuf = loader.get_pixbuf()
+            if pixbuf.get_height() > max_h:
+                pixbuf = scale_crop(pixbuf, max(960, int(max_h * 2.8)), max_h)
+            texture = Gdk.Texture.new_for_pixbuf(pixbuf)
         except Exception:
             return
         GLib.idle_add(picture.set_paintable, texture)
@@ -366,26 +475,10 @@ class AniDmWindow(Adw.ApplicationWindow):
 
     def _set_loading(self, loading):
         self.search_entry.set_sensitive(not loading)
-        if loading:
-            self.spinner.start()
-        else:
-            self.spinner.stop()
+        self.spinner.set_visible(loading)
 
     def _on_resize(self, *args):
-        def do_resize():
-            self._compute_cover_size()
-            w, h = self._cover_size
-            child = self.results.get_first_child()
-            while child is not None:
-                card = child.get_child()
-                cover_wrap = card.get_first_child()
-                cover_wrap.set_size_request(w, h)
-                picture = cover_wrap.get_first_child()
-                picture.set_size_request(w, h)
-                child = child.get_next_sibling()
-            return False
-
-        GLib.idle_add(do_resize)
+        pass
 
     def _build_dl_toast(self):
         self._dl_ring = ProgressRing(size=40)
@@ -574,64 +667,83 @@ class AniDmApp(Adw.Application):
     def _load_css(self):
         provider = Gtk.CssProvider()
         provider.load_from_string("""
+            .app-backdrop {
+                background-image: radial-gradient(
+                    ellipse 85% 42% at 50% -8%,
+                    alpha(@accent_bg_color, 0.14),
+                    transparent 72%
+                );
+            }
             .cover { border-radius: 12px; }
             .ep-divider { background-color: alpha(currentColor, 0.0); }
             .hero-card {
-                border-radius: 16px;
-                border: 1px solid alpha(currentColor, 0.14);
-                background-color: #16161c;
-                box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+                border-radius: 18px;
+                border: 1px solid alpha(@accent_bg_color, 0.28);
+                background-color: #12141c;
+                box-shadow: 0 14px 36px rgba(0, 0, 0, 0.36);
             }
             .hero-scrim {
-                background: linear-gradient(
-                    to right,
-                    rgba(10, 10, 14, 0.94) 0%,
-                    rgba(10, 10, 14, 0.78) 44%,
-                    rgba(10, 10, 14, 0.28) 76%,
-                    rgba(10, 10, 14, 0.08) 100%
-                );
+                background-image:
+                    linear-gradient(
+                        to top,
+                        rgba(10, 12, 18, 0.90) 0%,
+                        rgba(10, 12, 18, 0.35) 38%,
+                        transparent 70%
+                    ),
+                    linear-gradient(
+                        to right,
+                        rgba(10, 12, 18, 0.94) 0%,
+                        rgba(10, 12, 18, 0.72) 40%,
+                        rgba(10, 12, 18, 0.14) 70%,
+                        rgba(10, 12, 18, 0.02) 100%
+                    );
             }
             .hero-eyebrow {
-                background-color: alpha(@accent_bg_color, 0.90);
-                color: @accent_fg_color;
+                background-image: linear-gradient(
+                    135deg,
+                    alpha(@accent_bg_color, 0.95),
+                    rgba(124, 58, 237, 0.92)
+                );
+                color: #ffffff;
                 border-radius: 999px;
-                padding: 3px 11px;
+                padding: 4px 12px;
                 font-size: 11px;
                 font-weight: 800;
-                letter-spacing: 0.05em;
+                letter-spacing: 0.06em;
             }
             .hero-title {
                 color: #ffffff;
-                font-size: 26px;
+                font-size: 28px;
                 font-weight: 800;
-                text-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
+                text-shadow: 0 2px 14px rgba(0, 0, 0, 0.65);
             }
             .hero-meta {
-                color: rgba(255, 255, 255, 0.86);
+                color: rgba(255, 255, 255, 0.90);
                 font-size: 13px;
                 font-weight: 600;
             }
             .hero-desc {
-                color: rgba(255, 255, 255, 0.78);
+                color: rgba(255, 255, 255, 0.80);
                 font-size: 13px;
             }
             .hero-genre {
-                background-color: rgba(255, 255, 255, 0.15);
-                color: rgba(255, 255, 255, 0.95);
+                background-color: rgba(255, 255, 255, 0.14);
+                border: 1px solid rgba(255, 255, 255, 0.14);
+                color: rgba(255, 255, 255, 0.96);
                 border-radius: 999px;
                 padding: 3px 10px;
                 font-size: 11px;
                 font-weight: 600;
             }
             .hero-nav-btn {
-                background-color: rgba(16, 16, 22, 0.65);
+                background-color: rgba(14, 16, 24, 0.68);
                 color: #ffffff;
-                border: 1px solid rgba(255, 255, 255, 0.18);
+                border: 1px solid rgba(255, 255, 255, 0.20);
                 min-width: 34px;
                 min-height: 34px;
             }
             .hero-nav-btn:hover {
-                background-color: rgba(16, 16, 22, 0.88);
+                background-color: rgba(14, 16, 24, 0.90);
             }
             .hero-dot {
                 min-width: 8px;
@@ -642,36 +754,100 @@ class AniDmApp(Adw.Application):
                 border: none;
             }
             .hero-dot-active {
-                min-width: 22px;
+                min-width: 24px;
                 background-color: #ffffff;
             }
             .home-card {
-                padding: 4px;
-                border-radius: 14px;
-                transition: background-color 140ms ease;
+                padding: 5px;
+                border-radius: 15px;
+                transition: background-color 150ms ease;
             }
             .home-card:hover {
-                background-color: alpha(currentColor, 0.08);
+                background-color: alpha(@accent_bg_color, 0.12);
             }
             .poster-frame {
                 border-radius: 12px;
                 border: 1px solid alpha(currentColor, 0.12);
                 background-color: alpha(currentColor, 0.06);
-                box-shadow: 0 4px 12px rgba(0, 0, 0, 0.20);
+                box-shadow: 0 6px 16px rgba(0, 0, 0, 0.24);
+            }
+            .poster-scrim {
+                background-image: linear-gradient(
+                    to top,
+                    rgba(8, 10, 16, 0.82) 0%,
+                    rgba(8, 10, 16, 0.24) 32%,
+                    transparent 58%
+                );
+            }
+            .wide-card-frame {
+                border-radius: 14px;
+                border: 1px solid alpha(currentColor, 0.14);
+                background-color: #14161f;
+                box-shadow: 0 6px 18px rgba(0, 0, 0, 0.26);
+            }
+            .wide-card-scrim {
+                background-image: linear-gradient(
+                    to top,
+                    rgba(8, 10, 16, 0.92) 0%,
+                    rgba(8, 10, 16, 0.45) 48%,
+                    rgba(8, 10, 16, 0.12) 100%
+                );
+            }
+            .wide-card-title {
+                color: #ffffff;
+                font-weight: 700;
+                font-size: 13px;
+                text-shadow: 0 1px 6px rgba(0, 0, 0, 0.6);
+            }
+            .wide-card-sub {
+                color: rgba(255, 255, 255, 0.80);
+                font-size: 11px;
+                font-weight: 600;
+            }
+            .wide-play-badge {
+                background-color: alpha(@accent_bg_color, 0.90);
+                color: #ffffff;
+                border-radius: 999px;
+                padding: 8px;
+                box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
             }
             .score-badge {
-                background-color: rgba(12, 12, 16, 0.82);
                 color: #ffffff;
                 border-radius: 8px;
                 padding: 2px 7px;
                 font-size: 11px;
                 font-weight: 700;
+                border: 1px solid rgba(255, 255, 255, 0.14);
+            }
+            .score-high {
+                background-color: rgba(14, 78, 46, 0.88);
+                border-color: rgba(74, 222, 128, 0.42);
+            }
+            .score-mid {
+                background-color: rgba(94, 62, 14, 0.88);
+                border-color: rgba(251, 191, 36, 0.38);
+            }
+            .score-low {
+                background-color: rgba(16, 18, 26, 0.84);
+            }
+            .rank-badge {
+                background-image: linear-gradient(
+                    135deg,
+                    alpha(@accent_bg_color, 0.95),
+                    rgba(124, 58, 237, 0.92)
+                );
+                color: #ffffff;
+                border-radius: 8px;
+                padding: 2px 8px;
+                font-size: 11px;
+                font-weight: 800;
+                box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
             }
             .format-badge {
-                background-color: rgba(12, 12, 16, 0.76);
-                color: rgba(255, 255, 255, 0.94);
+                background-color: rgba(12, 14, 22, 0.78);
+                color: rgba(255, 255, 255, 0.95);
                 border-radius: 6px;
-                padding: 2px 6px;
+                padding: 2px 7px;
                 font-size: 10px;
                 font-weight: 700;
             }
@@ -686,6 +862,72 @@ class AniDmApp(Adw.Application):
             .shelf-arrow {
                 min-width: 30px;
                 min-height: 30px;
+            }
+            .search-chip {
+                background-color: alpha(@accent_bg_color, 0.14);
+                border: 1px solid alpha(@accent_bg_color, 0.25);
+                font-size: 12px;
+                font-weight: 600;
+            }
+            .search-chip:hover {
+                background-color: alpha(@accent_bg_color, 0.26);
+            }
+            .detail-banner {
+                border-radius: 16px;
+                border: 1px solid alpha(currentColor, 0.12);
+                background-color: #14161f;
+                box-shadow: 0 10px 26px rgba(0, 0, 0, 0.24);
+            }
+            .detail-banner-scrim {
+                background-image:
+                    linear-gradient(
+                        to top,
+                        rgba(12, 14, 20, 0.96) 0%,
+                        rgba(12, 14, 20, 0.72) 52%,
+                        rgba(12, 14, 20, 0.34) 100%
+                    );
+            }
+            .detail-title {
+                color: #ffffff;
+                font-size: 24px;
+                font-weight: 800;
+                text-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
+            }
+            .detail-sub {
+                color: rgba(255, 255, 255, 0.76);
+                font-size: 13px;
+            }
+            .detail-meta {
+                color: rgba(255, 255, 255, 0.88);
+                font-size: 13px;
+                font-weight: 600;
+            }
+            .detail-cover {
+                border-radius: 12px;
+                border: 1px solid rgba(255, 255, 255, 0.20);
+                box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+            }
+            .ep-badge-watched {
+                background-color: rgba(22, 101, 52, 0.25);
+                border: 1px solid rgba(74, 222, 128, 0.40);
+                color: #4ade80;
+                border-radius: 999px;
+                padding: 2px 8px;
+                font-size: 11px;
+                font-weight: 700;
+            }
+            .ep-badge-resume {
+                background-color: alpha(@accent_bg_color, 0.22);
+                border: 1px solid alpha(@accent_bg_color, 0.42);
+                color: @accent_color;
+                border-radius: 999px;
+                padding: 2px 8px;
+                font-size: 11px;
+                font-weight: 700;
+            }
+            .relation-btn {
+                border-radius: 12px;
+                padding: 6px 12px;
             }
         """)
         Gtk.StyleContext.add_provider_for_display(

@@ -19,10 +19,12 @@ from ..synopsis_fading import SynopsisFading
 from .picker_page import PickerPage
 from .widgets import (
     COVER_CACHE,
+    format_media_type,
     format_timestamp,
     norm_title,
     play_file,
     scale_crop,
+    score_css_class,
     stream_media,
     title_similarity,
 )
@@ -66,70 +68,114 @@ class EpisodePage(Adw.NavigationPage):
 
         self.stack = Gtk.Stack()
 
+        banner_overlay = Gtk.Overlay()
+        banner_overlay.add_css_class("detail-banner")
+        banner_overlay.set_overflow(Gtk.Overflow.HIDDEN)
+        banner_overlay.set_hexpand(True)
+        banner_overlay.set_vexpand(False)
+        banner_overlay.set_valign(Gtk.Align.START)
+        banner_overlay.set_size_request(-1, 272)
+
+        self._banner_picture = Gtk.Picture()
+        self._banner_picture.set_content_fit(Gtk.ContentFit.COVER)
+        self._banner_picture.set_can_shrink(True)
+        self._banner_picture.set_hexpand(True)
+        self._banner_picture.set_vexpand(False)
+        self._banner_picture.set_size_request(-1, 272)
+        banner_overlay.set_child(self._banner_picture)
+
+        cover_frame = Gtk.Box()
+        cover_frame.set_size_request(156, 224)
+        cover_frame.add_css_class("detail-cover")
+        cover_frame.set_overflow(Gtk.Overflow.HIDDEN)
+        cover_frame.set_valign(Gtk.Align.CENTER)
+        cover_frame.set_halign(Gtk.Align.START)
+        cover_frame.set_hexpand(False)
+        cover_frame.set_vexpand(False)
+
         cover = Gtk.Picture()
-        cover.set_size_request(168, 240)
-        cover.add_css_class("cover")
-        cover.set_overflow(Gtk.Overflow.HIDDEN)
-        cover.set_valign(Gtk.Align.START)
-        cover.set_halign(Gtk.Align.START)
+        cover.set_content_fit(Gtk.ContentFit.COVER)
+        cover.set_can_shrink(True)
+        cover.set_hexpand(False)
+        cover.set_vexpand(False)
+        cover.set_size_request(156, 224)
+        cover_frame.append(cover)
         self._detail_cover = cover
 
-        titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         titles.set_valign(Gtk.Align.END)
         titles.set_hexpand(True)
 
         title_main = Gtk.Label(label=info.english or info.romaji or "")
-        title_main.add_css_class("title-1")
+        title_main.add_css_class("detail-title")
         title_main.set_wrap(True)
         title_main.set_xalign(0)
         titles.append(title_main)
 
         if info.romaji and info.romaji != (info.english or ""):
             title_sub = Gtk.Label(label=info.romaji)
-            title_sub.add_css_class("dim-label")
+            title_sub.add_css_class("detail-sub")
             title_sub.set_wrap(True)
             title_sub.set_xalign(0)
             titles.append(title_sub)
 
+        meta_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        meta_row.set_margin_top(4)
+        if info.score:
+            sc_pill = Gtk.Label(label=f"★ {info.score}%")
+            sc_pill.add_css_class("score-badge")
+            sc_pill.add_css_class(score_css_class(info.score))
+            meta_row.append(sc_pill)
+
         meta_bits = []
         if info.format:
-            meta_bits.append(info.format)
+            meta_bits.append(format_media_type(info.format))
         if info.episodes:
-            meta_bits.append(f"{info.episodes} episodes")
+            meta_bits.append(f"{info.episodes} Episodes")
         if info.year:
             meta_bits.append(str(info.year))
         if info.season:
             meta_bits.append(info.season.capitalize())
-        if info.score:
-            meta_bits.append(f"★ {info.score}%")
 
         if meta_bits:
             meta_label = Gtk.Label(label="  ·  ".join(meta_bits))
-            meta_label.add_css_class("dim-label")
+            meta_label.add_css_class("detail-meta")
             meta_label.set_xalign(0)
             meta_label.set_wrap(True)
-            meta_label.set_margin_top(8)
-            titles.append(meta_label)
+            meta_row.append(meta_label)
+
+        if info.score or meta_bits:
+            titles.append(meta_row)
 
         if info.genres:
-            genre_label = Gtk.Label(label=", ".join(info.genres[:4]))
-            genre_label.add_css_class("dim-label")
-            genre_label.add_css_class("caption")
-            genre_label.set_xalign(0)
-            genre_label.set_wrap(True)
-            genre_label.set_margin_top(2)
-            titles.append(genre_label)
+            genre_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            genre_box.set_margin_top(4)
+            for g in info.genres[:4]:
+                pill = Gtk.Label(label=g)
+                pill.add_css_class("hero-genre")
+                genre_box.append(pill)
+            titles.append(genre_box)
 
         self.match_label = Gtk.Label()
-        self.match_label.add_css_class("dim-label")
+        self.match_label.add_css_class("detail-sub")
         self.match_label.add_css_class("caption")
         self.match_label.set_xalign(0)
-        self.match_label.set_margin_top(8)
+        self.match_label.set_margin_top(6)
         titles.append(self.match_label)
 
-        detail_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
-        detail_row.append(cover)
+        detail_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=22)
+        detail_row.add_css_class("detail-banner-scrim")
+        detail_row.set_hexpand(True)
+        detail_row.set_vexpand(False)
+        cover_frame.set_margin_top(24)
+        cover_frame.set_margin_bottom(24)
+        cover_frame.set_margin_start(22)
+        titles.set_margin_top(24)
+        titles.set_margin_bottom(24)
+        titles.set_margin_end(22)
+        detail_row.append(cover_frame)
         detail_row.append(titles)
+        banner_overlay.add_overlay(detail_row)
 
         self._summary_expanded = False
 
@@ -183,29 +229,43 @@ class EpisodePage(Adw.NavigationPage):
         self.list_divider = Gtk.Separator()
         self.list_divider.add_css_class("ep-divider")
 
+        self.ep_header_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.ep_header_row.set_margin_top(6)
+        self.ep_heading = Gtk.Label(label="Episodes", xalign=0)
+        self.ep_heading.add_css_class("title-3")
+        self.ep_heading.set_hexpand(True)
+        self.select_all_btn = Gtk.Button(label="Select All")
+        self.select_all_btn.add_css_class("flat")
+        self.select_all_btn.connect("clicked", self._on_toggle_select_all)
+        self.ep_header_row.append(self.ep_heading)
+        self.ep_header_row.append(self.select_all_btn)
+        self.ep_header_row.set_visible(False)
+
         self.listbox = Gtk.ListBox()
         self.listbox.set_selection_mode(Gtk.SelectionMode.NONE)
         self.listbox.add_css_class("boxed-list")
 
-        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        content.set_margin_top(12)
-        content.set_margin_start(12)
-        content.set_margin_end(12)
-        content.set_margin_bottom(12)
-        content.append(detail_row)
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        content.set_margin_top(16)
+        content.set_margin_start(16)
+        content.set_margin_end(16)
+        content.set_margin_bottom(24)
+        content.append(banner_overlay)
         content.append(self.synopsis)
         content.append(self.more_btn)
         content.append(self.relations_box)
         content.append(self.list_divider)
+        content.append(self.ep_header_row)
         content.append(self.list_spinner)
         content.append(self.listbox)
 
         clamp = Adw.Clamp()
-        clamp.set_maximum_size(768)
+        clamp.set_maximum_size(860)
         clamp.set_child(content)
 
         list_scroller = Gtk.ScrolledWindow()
         list_scroller.set_vexpand(True)
+        list_scroller.add_css_class("app-backdrop")
         list_scroller.set_child(clamp)
 
         self.stack.add_named(list_scroller, "list")
@@ -222,6 +282,11 @@ class EpisodePage(Adw.NavigationPage):
         else:
             threading.Thread(target=self._load, daemon=True).start()
         threading.Thread(target=self._load_detail_cover, daemon=True).start()
+        banner_art = getattr(info, "banner_url", None) or info.cover_url_large or info.cover_url
+        if banner_art:
+            self.window.cover_pool.submit(
+                self.window._load_banner_url, banner_art, self._banner_picture, 276
+            )
         if info.anilist_id:
             threading.Thread(target=self._load_relations, daemon=True).start()
 
@@ -262,6 +327,7 @@ class EpisodePage(Adw.NavigationPage):
             label_box.append(title_lbl)
 
             btn = Gtk.Button()
+            btn.add_css_class("relation-btn")
             btn.set_child(label_box)
             btn.set_tooltip_text(f"{badge}: {title}")
             btn.connect("clicked", self._on_relation_clicked, rel.info)
@@ -351,11 +417,12 @@ class EpisodePage(Adw.NavigationPage):
             row = Adw.ActionRow()
             row.set_title(f"Episode {ep.number}")
             if ep.duration or ep.audio:
-                row.set_subtitle(f"{ep.duration} · {ep.audio}")
+                row.set_subtitle(f"{ep.duration} · {ep.audio}" if ep.duration else str(ep.audio))
 
             check = Gtk.CheckButton()
             check.set_valign(Gtk.Align.CENTER)
             check.set_halign(Gtk.Align.CENTER)
+            check.connect("toggled", self._on_selection_changed)
             done_icon = Gtk.Image(icon_name="object-select-symbolic")
             done_icon.add_css_class("success")
             spinner = Gtk.Spinner()
@@ -373,8 +440,14 @@ class EpisodePage(Adw.NavigationPage):
             row.add_prefix(status)
             row.set_activatable_widget(check)
 
+            watch_badge = Gtk.Label()
+            watch_badge.set_valign(Gtk.Align.CENTER)
+            watch_badge.set_visible(False)
+            row.add_suffix(watch_badge)
+
             play_btn = Gtk.Button(icon_name="media-playback-start-symbolic")
             play_btn.add_css_class("flat")
+            play_btn.add_css_class("circular")
             play_btn.set_valign(Gtk.Align.CENTER)
             play_btn.set_visible(False)
             play_btn.connect("clicked", self._on_row_play, ep)
@@ -390,17 +463,22 @@ class EpisodePage(Adw.NavigationPage):
 
             row._episode = ep
             row._base_subtitle = (
-                f"{ep.duration} · {ep.audio}" if (ep.duration or ep.audio) else ""
+                f"{ep.duration} · {ep.audio}" if (ep.duration and ep.audio)
+                else (ep.duration or ep.audio or "")
             )
             row._check = check
             row._status = status
             row._status_spinner = spinner
+            row._watch_badge = watch_badge
             row._menu_btn = menu_btn
             row._play_btn = play_btn
             row._menu_state = None
             self.listbox.append(row)
+        self.ep_heading.set_label(f"Episodes ({len(episodes)})")
+        self.ep_header_row.set_visible(bool(episodes))
         self.list_spinner.set_visible(False)
         self.download_btn.set_sensitive(True)
+        self._update_download_btn()
         self.refresh_download_states()
 
     def _on_error(self, message):
@@ -420,6 +498,33 @@ class EpisodePage(Adw.NavigationPage):
             self.window.library_dir,
             layout=self.window.library_layout,
         )
+
+    def _on_selection_changed(self, _check):
+        self._update_download_btn()
+
+    def _selectable_rows(self):
+        return [
+            r for r in self._rows()
+            if r._status.get_visible_child_name() == "select"
+        ]
+
+    def _update_download_btn(self):
+        selected = sum(1 for r in self._rows() if r._check.get_active())
+        self.download_btn.set_label(f"Download ({selected})" if selected else "Download")
+        selectable = self._selectable_rows()
+        all_checked = bool(selectable) and all(r._check.get_active() for r in selectable)
+        self.select_all_btn.set_label("Clear" if all_checked else "Select All")
+        self.select_all_btn.set_visible(bool(selectable))
+
+    def _on_toggle_select_all(self, _btn):
+        selectable = self._selectable_rows()
+        if not selectable:
+            return
+        all_checked = all(r._check.get_active() for r in selectable)
+        target = not all_checked
+        for r in selectable:
+            r._check.set_active(target)
+        self._update_download_btn()
 
     def _on_download(self, _btn):
         selected = [row._episode for row in self._rows() if row._check.get_active()]
@@ -611,7 +716,7 @@ class EpisodePage(Adw.NavigationPage):
             loader = GdkPixbuf.PixbufLoader()
             loader.write(data)
             loader.close()
-            pixbuf = scale_crop(loader.get_pixbuf(), 168, 240)
+            pixbuf = scale_crop(loader.get_pixbuf(), 156, 224)
             texture = Gdk.Texture.new_for_pixbuf(pixbuf)
         except Exception:
             return
@@ -659,13 +764,22 @@ class EpisodePage(Adw.NavigationPage):
                 row._status.set_visible_child_name("select")
                 row._status_spinner.stop()
 
-            base_sub = getattr(row, "_base_subtitle", "")
-            sub_parts = [base_sub] if base_sub else []
-            if is_dl and watched:
-                sub_parts.append("Watched")
-            elif is_dl and resume_sec >= 5.0:
-                sub_parts.append(f"Resume {format_timestamp(resume_sec)}")
-            row.set_subtitle(" · ".join(sub_parts))
+            row.set_subtitle(getattr(row, "_base_subtitle", ""))
+
+            badge = getattr(row, "_watch_badge", None)
+            if badge is not None:
+                badge.remove_css_class("ep-badge-watched")
+                badge.remove_css_class("ep-badge-resume")
+                if is_dl and watched:
+                    badge.set_label("Watched")
+                    badge.add_css_class("ep-badge-watched")
+                    badge.set_visible(True)
+                elif is_dl and resume_sec >= 5.0:
+                    badge.set_label(f"Resume {format_timestamp(resume_sec)}")
+                    badge.add_css_class("ep-badge-resume")
+                    badge.set_visible(True)
+                else:
+                    badge.set_visible(False)
 
             can_stream = getattr(self.window.backend, "supports_streaming", False)
             row._menu_btn.set_visible(
@@ -683,6 +797,7 @@ class EpisodePage(Adw.NavigationPage):
             if getattr(row, "_menu_state", None) != menu_state:
                 row._menu_btn.set_popover(self._make_episode_menu(ep, is_dl, watched))
                 row._menu_state = menu_state
+        self._update_download_btn()
 
     def _confirm_delete(self, ep):
         if self.window.skip_delete_confirm or not self.window.config.confirm_delete:

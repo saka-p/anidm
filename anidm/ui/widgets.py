@@ -55,6 +55,31 @@ def format_timestamp(seconds):
     return f"{minutes}:{secs:02d}"
 
 
+def score_css_class(score):
+    if score is None:
+        return "score-low"
+    try:
+        val = float(score)
+    except (TypeError, ValueError):
+        return "score-low"
+    if val >= 80:
+        return "score-high"
+    if val >= 70:
+        return "score-mid"
+    return "score-low"
+
+
+def format_media_type(fmt):
+    return {
+        "TV": "TV",
+        "TV_SHORT": "Short",
+        "MOVIE": "Movie",
+        "OVA": "OVA",
+        "ONA": "ONA",
+        "SPECIAL": "Special",
+    }.get((fmt or "").upper(), fmt or "")
+
+
 def play_file(path, start_sec=0.0, player_mode="default", player_command=""):
     file_path = Path(path)
     if player_mode == "custom" and (player_command or "").strip():
