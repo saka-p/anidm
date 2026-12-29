@@ -268,9 +268,7 @@ class ContinueView(Gtk.Box):
             picture.set_vexpand(False)
             picture.set_size_request(CARD_W, CARD_H)
             frame.set_child(picture)
-            self.window.cover_pool.submit(
-                self.window._load_banner_url, art_url, picture, CARD_H, CARD_W
-            )
+            self.window._load_banner_url(art_url, picture, CARD_H, CARD_W)
         else:
             fallback = Gtk.Box()
             fallback.set_size_request(CARD_W, CARD_H)
@@ -426,7 +424,7 @@ class ContinueView(Gtk.Box):
     def _mark_watched(self, mp4):
         self.window.watch_store.set_watched(mp4, True)
         self.refresh()
-        self.window.home.load(force_refresh=False)
+        self.window.home.refresh_continue_shelf()
 
     def _dismiss(self, folder, mp4):
         if hasattr(self.window.watch_store, "remove"):
@@ -434,3 +432,4 @@ class ContinueView(Gtk.Box):
         else:
             self.window.watch_store.set_watched(mp4, False)
         self.refresh()
+        self.window.home.refresh_continue_shelf()

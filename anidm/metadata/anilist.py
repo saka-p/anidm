@@ -14,6 +14,7 @@ from curl_cffi import requests
 API_URL = "https://graphql.anilist.co"
 
 RELATIONS_CACHE_DIR = Path.home() / ".cache" / "ani-dm" / "relations"
+EPISODE_META_CACHE_DIR = Path.home() / ".cache" / "ani-dm" / "episode_meta"
 RELATIONS_MAX_AGE = 7 * 24 * 3600
 ALLOWED_RELATIONS = ("PREQUEL", "SEQUEL", "PARENT", "SIDE_STORY")
 
@@ -187,6 +188,17 @@ query ($search: String) {
 }
 """
 
+EPISODE_META_QUERY = """
+query ($id: Int) {
+  Media(id: $id, type: ANIME) {
+    streamingEpisodes {
+      title
+      thumbnail
+    }
+  }
+}
+"""
+
 RELATIONS_QUERY = """
 query ($id: Int) {
   Media(id: $id, type: ANIME) {
@@ -236,6 +248,35 @@ class AnimeInfo:
 class RelationItem:
     relation_type: str
     info: AnimeInfo
+
+
+@dataclass
+class EpisodeMeta:
+    number: int
+    title: str
+    thumbnail: str | None = None
+
+
+_EP_TITLE_RE = re.compile(r"^\s*(?:Episode|Ep\.?)\s*(\d+)\s*[-:–—]?\s*(.*)$", re.IGNORECASE)
+
+
+def _parse_streaming_episodes(raw_list):
+    """Parse AniList streamingEpisodes into dict[int, EpisodeMeta]."""
+    out = {}
+    for idx, item in enumerate(raw_list or [], start=1):
+        if not isinstance(item, dict):
+            continue
+        raw_title = (item.get("title") or "").strip()
+        thumb = item.get("thumbnail") or None
+        m = _EP_TITLE_RE.match(raw_title)
+        if m:
+            num = int(m.group(1))
+            clean_title = m.group(2).strip() or f"Episode {num}"
+        else:
+            num = idx
+            clean_title = raw_title or f"Episode {num}"
+        out[num] = EpisodeMeta(number=num, title=clean_title, thumbnail=thumb)
+    return out
 
 
 def _node_to_anime_info(node):
@@ -348,6 +389,53 @@ class AniListClient:
 
         self._save_relations_cache(cache_path, items)
         return items
+
+    def get_episode_metadata(self, anilist_id, cache_dir=EPISODE_META_CACHE_DIR):
+        """Fetch episode titles and 16:9 thumbnails from AniList streamingEpisodes."""
+        if not anilist_id:
+            return {}
+        cache_path = Path(cache_dir) / f"{int(anilist_id)}.json"
+        cached = self._load_episode_meta_cache(cache_path)
+        if cached is not None:
+            return cached
+
+        resp = requests.post(
+            API_URL,
+            json={
+                "query": EPISODE_META_QUERY,
+                "variables": {"id": int(anilist_id)},
+            },
+            impersonate="chrome",
+            timeout=15,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        raw = ((data.get("data") or {}).get("Media") or {}).get("streamingEpisodes") or []
+        parsed = _parse_streaming_episodes(raw)
+        self._save_episode_meta_cache(cache_path, parsed)
+        return parsed
+
+    def _load_episode_meta_cache(self, cache_path):
+        try:
+            data = json.loads(Path(cache_path).read_text())
+            if time.time() - float(data["saved"]) >= RELATIONS_MAX_AGE:
+                return None
+            out = {}
+            for k, v in (data.get("episodes") or {}).items():
+                out[int(k)] = EpisodeMeta(**v)
+            return out
+        except Exception:
+            return None
+
+    def _save_episode_meta_cache(self, cache_path, episodes):
+        try:
+            payload = {
+                "saved": time.time(),
+                "episodes": {str(k): asdict(v) for k, v in episodes.items()},
+            }
+            _atomic_write_json(cache_path, payload)
+        except Exception:
+            pass
 
     def get_home_feeds(
         self,

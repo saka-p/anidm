@@ -1,4 +1,4 @@
-"""Anime detail and episode download/playback page."""
+"""Anime detail and streaming-style episode page with 16:9 episode cards."""
 
 import hashlib
 import html
@@ -10,24 +10,23 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 
-from curl_cffi import requests
-from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, GObject, Gtk, Pango
+from gi.repository import Adw, Gio, GLib, GObject, Gtk, Pango
 
 from ..downloads import Status
 from ..library import write_sidecar
 from ..synopsis_fading import SynopsisFading
 from .picker_page import PickerPage
 from .widgets import (
-    COVER_CACHE,
     format_media_type,
     format_timestamp,
     norm_title,
     play_file,
-    scale_crop,
     score_css_class,
     stream_media,
     title_similarity,
 )
+
+THUMB_W, THUMB_H = 168, 96
 
 
 class EpisodePage(Adw.NavigationPage):
@@ -36,6 +35,7 @@ class EpisodePage(Adw.NavigationPage):
         self.window = window
         self.info = info
         self.anime = anime
+        self._ep_meta = {}
 
         actions = Gio.SimpleActionGroup()
         redl = Gio.SimpleAction.new("redownload", GLib.VariantType.new("s"))
@@ -156,12 +156,28 @@ class EpisodePage(Adw.NavigationPage):
                 genre_box.append(pill)
             titles.append(genre_box)
 
+        hero_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        hero_actions.set_margin_top(8)
+
+        self._primary_play_lbl = Gtk.Label(label="Play Episode 1")
+        play_cta_inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        play_cta_inner.append(Gtk.Image(icon_name="media-playback-start-symbolic"))
+        play_cta_inner.append(self._primary_play_lbl)
+        self.primary_play_btn = Gtk.Button()
+        self.primary_play_btn.set_child(play_cta_inner)
+        self.primary_play_btn.add_css_class("suggested-action")
+        self.primary_play_btn.add_css_class("pill")
+        self.primary_play_btn.set_visible(False)
+        self.primary_play_btn.connect("clicked", self._on_primary_play)
+        hero_actions.append(self.primary_play_btn)
+
         self.match_label = Gtk.Label()
         self.match_label.add_css_class("detail-sub")
         self.match_label.add_css_class("caption")
         self.match_label.set_xalign(0)
-        self.match_label.set_margin_top(6)
-        titles.append(self.match_label)
+        self.match_label.set_valign(Gtk.Align.CENTER)
+        hero_actions.append(self.match_label)
+        titles.append(hero_actions)
 
         detail_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=22)
         detail_row.add_css_class("detail-banner-scrim")
@@ -190,7 +206,7 @@ class EpisodePage(Adw.NavigationPage):
         self.synopsis = SynopsisFading()
         self.synopsis.set_child(summary_child)
         self.synopsis.set_markup(self._clean_summary(info.description))
-        self.synopsis.set_margin_top(12)
+        self.synopsis.set_margin_top(10)
 
         self.more_btn = Gtk.ToggleButton(label="Show More")
         self.more_btn.add_css_class("circular")
@@ -233,7 +249,7 @@ class EpisodePage(Adw.NavigationPage):
         self.ep_header_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.ep_header_row.set_margin_top(6)
         self.ep_heading = Gtk.Label(label="Episodes", xalign=0)
-        self.ep_heading.add_css_class("title-3")
+        self.ep_heading.add_css_class("title-2")
         self.ep_heading.set_hexpand(True)
         self.select_all_btn = Gtk.Button(label="Select All")
         self.select_all_btn.add_css_class("flat")
@@ -242,15 +258,13 @@ class EpisodePage(Adw.NavigationPage):
         self.ep_header_row.append(self.select_all_btn)
         self.ep_header_row.set_visible(False)
 
-        self.listbox = Gtk.ListBox()
-        self.listbox.set_selection_mode(Gtk.SelectionMode.NONE)
-        self.listbox.add_css_class("boxed-list")
+        self.listbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
 
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         content.set_margin_top(16)
         content.set_margin_start(16)
         content.set_margin_end(16)
-        content.set_margin_bottom(24)
+        content.set_margin_bottom(28)
         content.append(banner_overlay)
         content.append(self.synopsis)
         content.append(self.more_btn)
@@ -261,7 +275,7 @@ class EpisodePage(Adw.NavigationPage):
         content.append(self.listbox)
 
         clamp = Adw.Clamp()
-        clamp.set_maximum_size(860)
+        clamp.set_maximum_size(940)
         clamp.set_child(content)
 
         list_scroller = Gtk.ScrolledWindow()
@@ -282,16 +296,30 @@ class EpisodePage(Adw.NavigationPage):
             threading.Thread(target=self._load_chosen, args=(anime,), daemon=True).start()
         else:
             threading.Thread(target=self._load, daemon=True).start()
-        threading.Thread(target=self._load_detail_cover, daemon=True).start()
-        banner_art = getattr(info, "banner_url", None) or info.cover_url_large or info.cover_url
-        if banner_art:
-            self.window.cover_pool.submit(
-                self.window._load_banner_url, banner_art, self._banner_picture, 276
-            )
+
+        self._load_detail_images()
         if info.anilist_id:
             threading.Thread(target=self._load_relations, daemon=True).start()
+            threading.Thread(target=self._load_episode_meta, daemon=True).start()
         if not info.cover_url or not info.description or not getattr(info, "banner_url", None):
             threading.Thread(target=self._enrich_from_anilist, daemon=True).start()
+
+    def _load_detail_images(self):
+        cover_url = self.info.cover_url_large or self.info.cover_url
+        if cover_url:
+            if self.info.anilist_id is not None:
+                cache_name = f"{self.info.anilist_id}.img"
+            else:
+                cache_name = hashlib.md5(cover_url.encode()).hexdigest() + ".img"
+            self.window.load_image_into(self._detail_cover, cover_url, cache_name, w=156, h=224)
+
+        banner_art = (
+            getattr(self.info, "banner_url", None)
+            or self.info.cover_url_large
+            or self.info.cover_url
+        )
+        if banner_art:
+            self.window._load_banner_url(banner_art, self._banner_picture, 276)
 
     def _enrich_from_anilist(self):
         lookup = self.info.english or self.info.romaji or self.info.title
@@ -308,24 +336,69 @@ class EpisodePage(Adw.NavigationPage):
             if not self.info.cover_url and resolved.cover_url:
                 self.info.cover_url = resolved.cover_url
                 self.info.cover_url_large = resolved.cover_url_large or resolved.cover_url
-                threading.Thread(target=self._load_detail_cover, daemon=True).start()
             if not getattr(self.info, "banner_url", None) and resolved.banner_url:
                 self.info.banner_url = resolved.banner_url
-                self.window.cover_pool.submit(
-                    self.window._load_banner_url, resolved.banner_url, self._banner_picture, 276
-                )
-            elif not getattr(self.info, "banner_url", None) and not self.info.cover_url and resolved.cover_url_large:
-                self.window.cover_pool.submit(
-                    self.window._load_banner_url, resolved.cover_url_large, self._banner_picture, 276
-                )
+            self._load_detail_images()
             if not self.info.description and resolved.description:
                 self.info.description = resolved.description
                 self.synopsis.set_markup(self._clean_summary(resolved.description))
             if not had_id and self.info.anilist_id:
                 threading.Thread(target=self._load_relations, daemon=True).start()
+                threading.Thread(target=self._load_episode_meta, daemon=True).start()
             return False
 
         GLib.idle_add(apply_resolved)
+
+    def _load_episode_meta(self):
+        if not self.info.anilist_id:
+            return
+        try:
+            ep_meta = self.window.anilist.get_episode_metadata(self.info.anilist_id)
+        except Exception:
+            return
+        if ep_meta:
+            GLib.idle_add(self._apply_episode_meta, ep_meta)
+
+    def _apply_episode_meta(self, ep_meta):
+        self._ep_meta = ep_meta
+        for row in self._rows():
+            self._update_row_meta(row)
+        return False
+
+    def _meta_for_episode(self, ep):
+        if not self._ep_meta:
+            return None
+        try:
+            num = int(ep.number)
+        except (TypeError, ValueError):
+            return None
+        m = self._ep_meta.get(num)
+        if m is not None:
+            return m
+        # Handle absolute numbering (e.g. animepahe eps 39..50 mapped to 1..12)
+        base_min = self.window.backend._entry_min.get(self.anime.title) if self.anime else None
+        if base_min is not None and base_min > 1:
+            return self._ep_meta.get(num - base_min + 1)
+        return None
+
+    def _update_row_meta(self, row):
+        ep = row._episode
+        m = self._meta_for_episode(ep)
+        if m is not None and m.title and m.title.lower() != f"episode {ep.number}":
+            row._title_lbl.set_label(f"{ep.number}. {m.title}")
+        else:
+            row._title_lbl.set_label(f"Episode {ep.number}")
+
+        thumb_url = (
+            (m.thumbnail if m else None)
+            or getattr(self.info, "banner_url", None)
+            or self.info.cover_url_large
+            or self.info.cover_url
+        )
+        if thumb_url and getattr(row, "_thumb_url", None) != thumb_url:
+            row._thumb_url = thumb_url
+            cache_name = "ep_" + hashlib.md5(thumb_url.encode()).hexdigest() + ".img"
+            self.window.load_image_into(row._thumb_pic, thumb_url, cache_name, w=THUMB_W, h=THUMB_H)
 
     def _load_relations(self):
         try:
@@ -375,13 +448,6 @@ class EpisodePage(Adw.NavigationPage):
 
     def _on_relation_clicked(self, _btn, rel_info):
         self.window.navview.push(EpisodePage(self.window, rel_info))
-
-    def _make_pick_button(self, label):
-        btn = Gtk.Button(label=label)
-        btn.add_css_class("suggested-action")
-        btn.set_halign(Gtk.Align.CENTER)
-        btn.connect("clicked", self._on_pick)
-        return btn
 
     def _match_anime(self, info):
         want_year = info.year
@@ -445,72 +511,171 @@ class EpisodePage(Adw.NavigationPage):
             return
         GLib.idle_add(self._on_loaded, anime, episodes)
 
+    def _make_episode_card(self, ep):
+        card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        card.add_css_class("ep-card")
+
+        thumb_overlay = Gtk.Overlay()
+        thumb_overlay.add_css_class("ep-thumb-frame")
+        thumb_overlay.set_overflow(Gtk.Overflow.HIDDEN)
+        thumb_overlay.set_size_request(THUMB_W, THUMB_H)
+        thumb_overlay.set_halign(Gtk.Align.START)
+        thumb_overlay.set_valign(Gtk.Align.CENTER)
+        thumb_overlay.set_hexpand(False)
+        thumb_overlay.set_vexpand(False)
+
+        thumb_pic = Gtk.Picture()
+        thumb_pic.set_content_fit(Gtk.ContentFit.COVER)
+        thumb_pic.set_can_shrink(True)
+        thumb_pic.set_hexpand(False)
+        thumb_pic.set_vexpand(False)
+        thumb_pic.set_size_request(THUMB_W, THUMB_H)
+        thumb_overlay.set_child(thumb_pic)
+
+        thumb_scrim = Gtk.Box()
+        thumb_scrim.add_css_class("poster-scrim")
+        thumb_scrim.set_hexpand(True)
+        thumb_scrim.set_vexpand(True)
+        thumb_scrim.set_can_target(False)
+        thumb_overlay.add_overlay(thumb_scrim)
+
+        ep_num_pill = Gtk.Label(label=f"EP {ep.number}")
+        ep_num_pill.add_css_class("format-badge")
+        ep_num_pill.set_halign(Gtk.Align.START)
+        ep_num_pill.set_valign(Gtk.Align.END)
+        ep_num_pill.set_margin_bottom(6)
+        ep_num_pill.set_margin_start(6)
+        thumb_overlay.add_overlay(ep_num_pill)
+
+        if ep.duration:
+            dur_pill = Gtk.Label(label=ep.duration)
+            dur_pill.add_css_class("format-badge")
+            dur_pill.set_halign(Gtk.Align.END)
+            dur_pill.set_valign(Gtk.Align.END)
+            dur_pill.set_margin_bottom(6)
+            dur_pill.set_margin_end(6)
+            thumb_overlay.add_overlay(dur_pill)
+
+        thumb_bar = Gtk.ProgressBar()
+        thumb_bar.add_css_class("continue-bar")
+        thumb_bar.set_valign(Gtk.Align.END)
+        thumb_bar.set_hexpand(True)
+        thumb_bar.set_visible(False)
+        thumb_overlay.add_overlay(thumb_bar)
+
+        thumb_btn = Gtk.Button()
+        thumb_btn.add_css_class("flat")
+        thumb_btn.add_css_class("ep-thumb-btn")
+        thumb_btn.set_valign(Gtk.Align.CENTER)
+        thumb_btn.set_child(thumb_overlay)
+
+        info_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        info_box.set_hexpand(True)
+        info_box.set_valign(Gtk.Align.CENTER)
+
+        title_lbl = Gtk.Label(label=f"Episode {ep.number}", xalign=0)
+        title_lbl.add_css_class("ep-card-title")
+        title_lbl.set_wrap(True)
+        title_lbl.set_lines(2)
+        title_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+
+        chips = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+
+        if ep.audio:
+            audio_lbl = "Sub / Dub" if ep.audio == "sub/dub" else str(ep.audio).upper()
+            audio_chip = Gtk.Label(label=audio_lbl)
+            audio_chip.add_css_class("ep-badge-sub")
+            chips.append(audio_chip)
+
+        dl_chip = Gtk.Label(label="Downloaded")
+        dl_chip.add_css_class("ep-badge-dl")
+        dl_chip.set_visible(False)
+        chips.append(dl_chip)
+
+        busy_chip = Gtk.Label(label="Downloading…")
+        busy_chip.add_css_class("ep-badge-busy")
+        busy_chip.set_visible(False)
+        chips.append(busy_chip)
+
+        watch_badge = Gtk.Label()
+        watch_badge.set_visible(False)
+        chips.append(watch_badge)
+
+        info_box.append(title_lbl)
+        info_box.append(chips)
+
+        actions_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        actions_box.set_valign(Gtk.Align.CENTER)
+
+        check = Gtk.CheckButton()
+        check.set_valign(Gtk.Align.CENTER)
+        check.set_halign(Gtk.Align.CENTER)
+        check.set_tooltip_text("Select for download")
+        check.connect("toggled", self._on_selection_changed)
+        done_icon = Gtk.Image(icon_name="object-select-symbolic")
+        done_icon.add_css_class("success")
+        spinner = Gtk.Spinner()
+        queued = Gtk.Label(label="Queued")
+        queued.add_css_class("dim-label")
+
+        status = Gtk.Stack()
+        status.set_valign(Gtk.Align.CENTER)
+        status.set_halign(Gtk.Align.CENTER)
+        status.set_size_request(28, 28)
+        status.add_named(check, "select")
+        status.add_named(done_icon, "done")
+        status.add_named(spinner, "busy")
+        status.add_named(queued, "queued")
+
+        play_btn = Gtk.Button(icon_name="media-playback-start-symbolic")
+        play_btn.add_css_class("circular")
+        play_btn.add_css_class("flat")
+        play_btn.set_valign(Gtk.Align.CENTER)
+        play_btn.set_visible(False)
+        play_btn.connect("clicked", self._on_row_play, ep)
+        thumb_btn.connect("clicked", lambda _b, e=ep, pb=play_btn: self._on_row_play(pb, e))
+
+        menu_btn = Gtk.MenuButton()
+        menu_btn.set_icon_name("view-more-symbolic")
+        menu_btn.add_css_class("flat")
+        menu_btn.add_css_class("circular")
+        menu_btn.set_valign(Gtk.Align.CENTER)
+        menu_btn.set_popover(self._make_episode_menu(ep, False))
+        menu_btn.set_visible(False)
+
+        actions_box.append(status)
+        actions_box.append(play_btn)
+        actions_box.append(menu_btn)
+
+        card.append(thumb_btn)
+        card.append(info_box)
+        card.append(actions_box)
+
+        card._episode = ep
+        card._title_lbl = title_lbl
+        card._thumb_pic = thumb_pic
+        card._thumb_bar = thumb_bar
+        card._thumb_url = None
+        card._dl_chip = dl_chip
+        card._busy_chip = busy_chip
+        card._watch_badge = watch_badge
+        card._check = check
+        card._status = status
+        card._status_spinner = spinner
+        card._menu_btn = menu_btn
+        card._play_btn = play_btn
+        card._menu_state = None
+        self._update_row_meta(card)
+        return card
+
     def _on_loaded(self, anime, episodes):
         self._clear_list()
         self.anime = anime
-        self.match_label.set_text(f"{self.window.backend.name} match: {anime.title}")
+        self.match_label.set_text(f"{self.window.backend.name} · {anime.title}")
 
         for ep in episodes:
-            row = Adw.ActionRow()
-            row.set_title(f"Episode {ep.number}")
-            if ep.duration or ep.audio:
-                row.set_subtitle(f"{ep.duration} · {ep.audio}" if ep.duration else str(ep.audio))
+            self.listbox.append(self._make_episode_card(ep))
 
-            check = Gtk.CheckButton()
-            check.set_valign(Gtk.Align.CENTER)
-            check.set_halign(Gtk.Align.CENTER)
-            check.connect("toggled", self._on_selection_changed)
-            done_icon = Gtk.Image(icon_name="object-select-symbolic")
-            done_icon.add_css_class("success")
-            spinner = Gtk.Spinner()
-            queued = Gtk.Label(label="Queued")
-            queued.add_css_class("dim-label")
-
-            status = Gtk.Stack()
-            status.set_valign(Gtk.Align.CENTER)
-            status.set_halign(Gtk.Align.CENTER)
-            status.set_size_request(24, 24)
-            status.add_named(check, "select")
-            status.add_named(done_icon, "done")
-            status.add_named(spinner, "busy")
-            status.add_named(queued, "queued")
-            row.add_prefix(status)
-            row.set_activatable_widget(check)
-
-            watch_badge = Gtk.Label()
-            watch_badge.set_valign(Gtk.Align.CENTER)
-            watch_badge.set_visible(False)
-            row.add_suffix(watch_badge)
-
-            play_btn = Gtk.Button(icon_name="media-playback-start-symbolic")
-            play_btn.add_css_class("flat")
-            play_btn.add_css_class("circular")
-            play_btn.set_valign(Gtk.Align.CENTER)
-            play_btn.set_visible(False)
-            play_btn.connect("clicked", self._on_row_play, ep)
-            row.add_suffix(play_btn)
-
-            menu_btn = Gtk.MenuButton()
-            menu_btn.set_icon_name("view-more-symbolic")
-            menu_btn.add_css_class("flat")
-            menu_btn.set_valign(Gtk.Align.CENTER)
-            menu_btn.set_popover(self._make_episode_menu(ep, False))
-            menu_btn.set_visible(False)
-            row.add_suffix(menu_btn)
-
-            row._episode = ep
-            row._base_subtitle = (
-                f"{ep.duration} · {ep.audio}" if (ep.duration and ep.audio)
-                else (ep.duration or ep.audio or "")
-            )
-            row._check = check
-            row._status = status
-            row._status_spinner = spinner
-            row._watch_badge = watch_badge
-            row._menu_btn = menu_btn
-            row._play_btn = play_btn
-            row._menu_state = None
-            self.listbox.append(row)
         self.ep_heading.set_label(f"Episodes ({len(episodes)})")
         self.ep_header_row.set_visible(bool(episodes))
         self.list_spinner.set_visible(False)
@@ -610,6 +775,11 @@ class EpisodePage(Adw.NavigationPage):
         if getattr(self.window.backend, "supports_streaming", False):
             self._stream_episode(ep, btn)
 
+    def _on_primary_play(self, _btn):
+        target_row = getattr(self, "_primary_row", None)
+        if target_row is not None:
+            self._on_row_play(target_row._play_btn, target_row._episode)
+
     def _stream_episode(self, ep, btn):
         if getattr(btn, "_streaming", False):
             return
@@ -654,12 +824,16 @@ class EpisodePage(Adw.NavigationPage):
         if ep is not None:
             self.window.watch_store.set_watched(self._ep_path(ep), True)
             self.refresh_download_states()
+            if self.window.home._loaded_once:
+                self.window.home.refresh_continue_shelf()
 
     def _act_mark_unwatched(self, _action, param):
         ep = self._episode_by_number(param.get_string())
         if ep is not None:
             self.window.watch_store.set_watched(self._ep_path(ep), False)
             self.refresh_download_states()
+            if self.window.home._loaded_once:
+                self.window.home.refresh_continue_shelf()
 
     def _act_redownload(self, _action, param):
         number = param.get_string()
@@ -686,6 +860,7 @@ class EpisodePage(Adw.NavigationPage):
     def reload_for_backend(self):
         self.anime = None
         self.download_btn.set_sensitive(False)
+        self.primary_play_btn.set_visible(False)
         self.list_spinner.set_visible(True)
         self._clear_list()
         threading.Thread(target=self._load, daemon=True).start()
@@ -733,32 +908,6 @@ class EpisodePage(Adw.NavigationPage):
         text = re.sub(r"\s+", " ", text)
         return text.strip() or "No summary available."
 
-    def _load_detail_cover(self):
-        info = self.info
-        url = info.cover_url_large or info.cover_url
-        if not url:
-            return
-        if info.anilist_id is not None:
-            cache_file = COVER_CACHE / f"{info.anilist_id}_lg.img"
-        else:
-            cache_file = COVER_CACHE / (hashlib.md5(url.encode()).hexdigest() + "_lg.img")
-        try:
-            if cache_file.exists():
-                data = cache_file.read_bytes()
-            else:
-                resp = requests.get(url, impersonate="chrome", timeout=15)
-                resp.raise_for_status()
-                data = resp.content
-                cache_file.write_bytes(data)
-            loader = GdkPixbuf.PixbufLoader()
-            loader.write(data)
-            loader.close()
-            pixbuf = scale_crop(loader.get_pixbuf(), 156, 224)
-            texture = Gdk.Texture.new_for_pixbuf(pixbuf)
-        except Exception:
-            return
-        GLib.idle_add(self._detail_cover.set_paintable, texture)
-
     def _toggle_summary(self, button):
         active = button.get_active()
         self.more_btn.set_label("Show Less" if active else "Show More")
@@ -777,56 +926,94 @@ class EpisodePage(Adw.NavigationPage):
             return
         downloaded = self._downloaded_numbers()
         watch_store = getattr(self.window, "watch_store", None)
+        can_stream = getattr(self.window.backend, "supports_streaming", False)
+        min_sec = float(self.window.config.resume_min_seconds)
+
+        primary_resume = None
+        primary_next_dl = None
+        primary_first = None
+
         for row in self._rows():
             ep = row._episode
+            if primary_first is None:
+                primary_first = row
             st = self.window.manager.status_for(self.anime, ep)
             is_dl = ep.number in downloaded
             watched = False
             resume_sec = 0.0
+            progress_frac = None
+
             if is_dl and watch_store is not None:
                 ep_path = self._ep_path(ep)
-                watched = watch_store.is_watched(ep_path)
+                entry = watch_store.get(ep_path)
+                watched = bool(entry and entry.watched)
                 resume_sec = watch_store.resume_position(ep_path)
+                if entry is not None and not watched and entry.position_sec >= min_sec:
+                    progress_frac = entry.progress
+                    if primary_resume is None:
+                        primary_resume = (row, resume_sec)
+                elif not watched and primary_next_dl is None:
+                    primary_next_dl = row
 
             if st == Status.DOWNLOADING:
                 row._status.set_visible_child_name("busy")
                 row._status_spinner.start()
+                row._busy_chip.set_label("Downloading…")
+                row._busy_chip.set_visible(True)
             elif st == Status.QUEUED:
                 row._status.set_visible_child_name("queued")
                 row._status_spinner.stop()
+                row._busy_chip.set_label("Queued")
+                row._busy_chip.set_visible(True)
             elif is_dl:
                 row._status.set_visible_child_name("done")
                 row._status_spinner.stop()
+                row._busy_chip.set_visible(False)
             else:
                 row._status.set_visible_child_name("select")
                 row._status_spinner.stop()
+                row._busy_chip.set_visible(False)
 
-            row.set_subtitle(getattr(row, "_base_subtitle", ""))
+            row._dl_chip.set_visible(is_dl and st not in (Status.DOWNLOADING, Status.QUEUED))
 
-            badge = getattr(row, "_watch_badge", None)
-            if badge is not None:
-                badge.remove_css_class("ep-badge-watched")
-                badge.remove_css_class("ep-badge-resume")
-                if is_dl and watched:
-                    badge.set_label("Watched")
-                    badge.add_css_class("ep-badge-watched")
-                    badge.set_visible(True)
-                elif is_dl and resume_sec >= 5.0:
-                    badge.set_label(f"Resume {format_timestamp(resume_sec)}")
-                    badge.add_css_class("ep-badge-resume")
-                    badge.set_visible(True)
-                else:
-                    badge.set_visible(False)
+            if progress_frac is not None:
+                row._thumb_bar.set_fraction(max(0.04, min(1.0, progress_frac)))
+                row._thumb_bar.set_visible(True)
+            elif is_dl and watched:
+                row._thumb_bar.set_fraction(1.0)
+                row._thumb_bar.set_visible(True)
+            else:
+                row._thumb_bar.set_visible(False)
 
-            can_stream = getattr(self.window.backend, "supports_streaming", False)
+            badge = row._watch_badge
+            badge.remove_css_class("ep-badge-watched")
+            badge.remove_css_class("ep-badge-resume")
+            if is_dl and watched:
+                badge.set_label("Watched")
+                badge.add_css_class("ep-badge-watched")
+                badge.set_visible(True)
+            elif is_dl and resume_sec >= min_sec:
+                badge.set_label(f"Resume {format_timestamp(resume_sec)}")
+                badge.add_css_class("ep-badge-resume")
+                badge.set_visible(True)
+            else:
+                badge.set_visible(False)
+
             row._menu_btn.set_visible(
                 st in (Status.DOWNLOADING, Status.QUEUED) or is_dl
             )
             row._play_btn.set_visible(is_dl or can_stream)
-            if is_dl and resume_sec >= 5.0:
+            if is_dl:
+                row._play_btn.add_css_class("suggested-action")
+                row._play_btn.remove_css_class("flat")
+            else:
+                row._play_btn.remove_css_class("suggested-action")
+                row._play_btn.add_css_class("flat")
+
+            if is_dl and resume_sec >= min_sec:
                 row._play_btn.set_tooltip_text(f"Resume from {format_timestamp(resume_sec)}")
             elif is_dl:
-                row._play_btn.set_tooltip_text("Play")
+                row._play_btn.set_tooltip_text("Play downloaded episode")
             elif can_stream:
                 row._play_btn.set_tooltip_text(f"Stream via {self.window.backend.name}")
 
@@ -834,6 +1021,26 @@ class EpisodePage(Adw.NavigationPage):
             if getattr(row, "_menu_state", None) != menu_state:
                 row._menu_btn.set_popover(self._make_episode_menu(ep, is_dl, watched))
                 row._menu_state = menu_state
+
+        if primary_resume is not None:
+            row, rsec = primary_resume
+            self._primary_row = row
+            self._primary_play_lbl.set_label(
+                f"Resume Ep {row._episode.number} · {format_timestamp(rsec)}"
+            )
+            self.primary_play_btn.set_visible(True)
+        elif primary_next_dl is not None:
+            self._primary_row = primary_next_dl
+            self._primary_play_lbl.set_label(f"Play Episode {primary_next_dl._episode.number}")
+            self.primary_play_btn.set_visible(True)
+        elif can_stream and primary_first is not None:
+            self._primary_row = primary_first
+            self._primary_play_lbl.set_label(f"Stream Episode {primary_first._episode.number}")
+            self.primary_play_btn.set_visible(True)
+        else:
+            self._primary_row = None
+            self.primary_play_btn.set_visible(False)
+
         self._update_download_btn()
 
     def _confirm_delete(self, ep):

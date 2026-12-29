@@ -108,9 +108,7 @@ class LibraryView(Gtk.Box):
             picture.set_can_shrink(True)
             picture.set_size_request(TILE_W, TILE_H)
             poster.set_child(picture)
-            self.window.cover_pool.submit(
-                self.window._load_cover_sized, info, picture, TILE_W, TILE_H
-            )
+            self.window._load_cover_sized(info, picture, TILE_W, TILE_H)
         else:
             fallback_box = Gtk.Box()
             fallback_box.set_size_request(TILE_W, TILE_H)
@@ -253,9 +251,7 @@ class LibraryView(Gtk.Box):
                 picture.set_can_shrink(True)
                 picture.set_size_request(TILE_W, TILE_H)
                 poster.set_child(picture)
-                self.window.cover_pool.submit(
-                    self.window._load_cover_sized, card.info, picture, TILE_W, TILE_H
-                )
+                self.window._load_cover_sized(card.info, picture, TILE_W, TILE_H)
             if need_score and resolved.score:
                 score_pill = Gtk.Label(label=f"★ {resolved.score}%")
                 score_pill.add_css_class("score-badge")

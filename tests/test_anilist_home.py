@@ -599,6 +599,40 @@ class ExtraHomeAndResolveTests(unittest.TestCase):
                 self.assertIsNone(client.resolve_info("Unknown Show XYZ", cache_path=cache_path))
                 self.assertEqual(search_miss.call_count, 1)
 
+    def test_get_episode_metadata_parsing_and_cache(self):
+        client = AniListClient()
+        payload = {
+            "data": {
+                "Media": {
+                    "streamingEpisodes": [
+                        {
+                            "title": "Episode 1 - Sleepless Princess of the Castle",
+                            "thumbnail": "https://img.example/ep1.jpg",
+                        },
+                        {
+                            "title": "Episode 2 - Furious Fluff",
+                            "thumbnail": "https://img.example/ep2.jpg",
+                        },
+                    ]
+                }
+            }
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "ep_meta"
+            with mock.patch(
+                "anidm.metadata.anilist.requests.post",
+                return_value=FakeResponse(payload),
+            ) as post:
+                eps = client.get_episode_metadata(111428, cache_dir=cache_dir)
+                self.assertEqual(eps[1].title, "Sleepless Princess of the Castle")
+                self.assertEqual(eps[1].thumbnail, "https://img.example/ep1.jpg")
+                self.assertEqual(eps[2].title, "Furious Fluff")
+                self.assertEqual(post.call_count, 1)
+
+                eps2 = client.get_episode_metadata(111428, cache_dir=cache_dir)
+                self.assertEqual(eps2[1].title, "Sleepless Princess of the Castle")
+                self.assertEqual(post.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

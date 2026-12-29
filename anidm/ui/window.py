@@ -2,6 +2,7 @@
 
 import hashlib
 import threading
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
 import gi
@@ -58,7 +59,11 @@ class AniDmWindow(Adw.ApplicationWindow):
             b.cleanup_temp()
         self._warm_active_backend()
         threading.Thread(target=self._refresh_catalog_if_stale, daemon=True).start()
-        self.cover_pool = ThreadPoolExecutor(max_workers=12)
+        self.cover_pool = ThreadPoolExecutor(max_workers=16)
+        self.decode_pool = ThreadPoolExecutor(max_workers=4)
+        self._img_local = threading.local()
+        self._texture_cache = OrderedDict()
+        self._texture_cache_max = 260
         self._dl_toast = None
         self._dl_user_dismissed = False
         self._queue_btns = []
@@ -159,7 +164,7 @@ class AniDmWindow(Adw.ApplicationWindow):
         )
         self.continue_view = ContinueView(self)
         self.view_stack.add_titled_with_icon(
-            self.continue_view, "continue", "Continue", "document-open-recent-symbolic"
+            self.continue_view, "continue", "Continue", "media-playback-start-symbolic"
         )
         self.view_stack.add_titled_with_icon(box, "search", "Search", "system-search-symbolic")
 
@@ -379,7 +384,7 @@ class AniDmWindow(Adw.ApplicationWindow):
             picture.set_can_shrink(True)
             picture.set_size_request(w, h)
             poster.set_child(picture)
-            self.cover_pool.submit(self._load_cover_url, cover_url, picture, w, h)
+            self._load_cover_url(cover_url, picture, w, h)
         else:
             fallback = Gtk.Box()
             fallback.set_size_request(w, h)
@@ -479,7 +484,7 @@ class AniDmWindow(Adw.ApplicationWindow):
                 picture.set_can_shrink(True)
                 picture.set_size_request(w, h)
                 poster.set_child(picture)
-                self.cover_pool.submit(self._load_cover_url, resolved.cover_url, picture, w, h)
+                self._load_cover_url(resolved.cover_url, picture, w, h)
             if need_score and resolved.score:
                 score_pill = Gtk.Label(label=f"★ {resolved.score}%")
                 score_pill.add_css_class("score-badge")
@@ -511,6 +516,102 @@ class AniDmWindow(Adw.ApplicationWindow):
     def _scale_crop(pixbuf, tw, th):
         return scale_crop(pixbuf, tw, th)
 
+    def _http_session(self):
+        sess = getattr(self._img_local, "session", None)
+        if sess is None:
+            sess = requests.Session(impersonate="chrome")
+            self._img_local.session = sess
+        return sess
+
+    def _get_cached_texture(self, key):
+        tex = self._texture_cache.get(key)
+        if tex is not None:
+            self._texture_cache.move_to_end(key)
+        return tex
+
+    def _put_cached_texture(self, key, texture):
+        self._texture_cache[key] = texture
+        self._texture_cache.move_to_end(key)
+        while len(self._texture_cache) > self._texture_cache_max:
+            self._texture_cache.popitem(last=False)
+
+    def load_image_into(self, picture, url, cache_name, w=None, h=None):
+        """Load an image into picture with 0ms LRU memory cache, fast disk decode pool, and HTTP/2 session pooling."""
+        if not url:
+            return
+        mem_key = (cache_name, w, h)
+        cached_tex = self._get_cached_texture(mem_key)
+        if cached_tex is not None:
+            picture.set_paintable(cached_tex)
+            return
+
+        cache_file = COVER_CACHE / cache_name
+
+        def worker():
+            try:
+                if cache_file.exists():
+                    data = cache_file.read_bytes()
+                else:
+                    resp = self._http_session().get(url, timeout=12)
+                    resp.raise_for_status()
+                    data = resp.content
+                    cache_file.write_bytes(data)
+                loader = GdkPixbuf.PixbufLoader()
+                loader.write(data)
+                loader.close()
+                pixbuf = loader.get_pixbuf()
+                if w and h:
+                    pixbuf = scale_crop(pixbuf, w, h)
+                elif h and pixbuf.get_height() > h:
+                    pixbuf = scale_crop(pixbuf, max(960, int(h * 2.8)), h)
+                texture = Gdk.Texture.new_for_pixbuf(pixbuf)
+            except Exception:
+                return
+
+            def apply():
+                self._put_cached_texture(mem_key, texture)
+                picture.set_paintable(texture)
+                return False
+
+            GLib.idle_add(apply)
+
+        pool = self.decode_pool if cache_file.exists() else self.cover_pool
+        pool.submit(worker)
+
+    def prefetch_image(self, url, cache_name, w=None, h=None):
+        """Silently warm disk + memory texture cache for an upcoming image (e.g. hero slides)."""
+        if not url:
+            return
+        mem_key = (cache_name, w, h)
+        if mem_key in self._texture_cache:
+            return
+        cache_file = COVER_CACHE / cache_name
+
+        def worker():
+            try:
+                if cache_file.exists():
+                    data = cache_file.read_bytes()
+                else:
+                    resp = self._http_session().get(url, timeout=12)
+                    resp.raise_for_status()
+                    data = resp.content
+                    cache_file.write_bytes(data)
+                loader = GdkPixbuf.PixbufLoader()
+                loader.write(data)
+                loader.close()
+                pixbuf = loader.get_pixbuf()
+                if w and h:
+                    pixbuf = scale_crop(pixbuf, w, h)
+                elif h and pixbuf.get_height() > h:
+                    pixbuf = scale_crop(pixbuf, max(960, int(h * 2.8)), h)
+                texture = Gdk.Texture.new_for_pixbuf(pixbuf)
+            except Exception:
+                return
+            GLib.idle_add(self._put_cached_texture, mem_key, texture)
+
+        pool = self.decode_pool if cache_file.exists() else self.cover_pool
+        pool.submit(worker)
+
     def _load_cover(self, info, picture):
         self._load_cover_sized(info, picture, COVER_W, COVER_H)
 
@@ -518,71 +619,22 @@ class AniDmWindow(Adw.ApplicationWindow):
         if not info.cover_url:
             return
         if info.anilist_id is not None:
-            cache_file = COVER_CACHE / f"{info.anilist_id}.img"
+            cache_name = f"{info.anilist_id}.img"
         else:
-            cache_file = COVER_CACHE / (hashlib.md5(info.cover_url.encode()).hexdigest() + ".img")
-        try:
-            if cache_file.exists():
-                data = cache_file.read_bytes()
-            else:
-                resp = requests.get(info.cover_url, impersonate="chrome", timeout=15)
-                resp.raise_for_status()
-                data = resp.content
-                cache_file.write_bytes(data)
-            loader = GdkPixbuf.PixbufLoader()
-            loader.write(data)
-            loader.close()
-            pixbuf = scale_crop(loader.get_pixbuf(), w, h)
-            texture = Gdk.Texture.new_for_pixbuf(pixbuf)
-        except Exception:
-            return
-        GLib.idle_add(picture.set_paintable, texture)
+            cache_name = hashlib.md5(info.cover_url.encode()).hexdigest() + ".img"
+        self.load_image_into(picture, info.cover_url, cache_name, w=w, h=h)
 
     def _load_banner_url(self, url, picture, max_h=380, target_w=None):
         if not url:
             return
-        cache_file = COVER_CACHE / ("banner_" + hashlib.md5(url.encode()).hexdigest() + ".img")
-        try:
-            if cache_file.exists():
-                data = cache_file.read_bytes()
-            else:
-                resp = requests.get(url, impersonate="chrome", timeout=15)
-                resp.raise_for_status()
-                data = resp.content
-                cache_file.write_bytes(data)
-            loader = GdkPixbuf.PixbufLoader()
-            loader.write(data)
-            loader.close()
-            pixbuf = loader.get_pixbuf()
-            if target_w:
-                pixbuf = scale_crop(pixbuf, target_w, max_h)
-            elif pixbuf.get_height() > max_h:
-                pixbuf = scale_crop(pixbuf, max(960, int(max_h * 2.8)), max_h)
-            texture = Gdk.Texture.new_for_pixbuf(pixbuf)
-        except Exception:
-            return
-        GLib.idle_add(picture.set_paintable, texture)
+        cache_name = "banner_" + hashlib.md5(url.encode()).hexdigest() + ".img"
+        self.load_image_into(picture, url, cache_name, w=target_w, h=max_h)
 
     def _load_cover_url(self, url, picture, w, h):
         if not url:
             return
-        cache_file = COVER_CACHE / (hashlib.md5(url.encode()).hexdigest() + ".img")
-        try:
-            if cache_file.exists():
-                data = cache_file.read_bytes()
-            else:
-                resp = requests.get(url, impersonate="chrome", timeout=15)
-                resp.raise_for_status()
-                data = resp.content
-                cache_file.write_bytes(data)
-            loader = GdkPixbuf.PixbufLoader()
-            loader.write(data)
-            loader.close()
-            pixbuf = scale_crop(loader.get_pixbuf(), w, h)
-            texture = Gdk.Texture.new_for_pixbuf(pixbuf)
-        except Exception:
-            return
-        GLib.idle_add(picture.set_paintable, texture)
+        cache_name = hashlib.md5(url.encode()).hexdigest() + ".img"
+        self.load_image_into(picture, url, cache_name, w=w, h=h)
 
     def _clear_results(self):
         child = self.results.get_first_child()
@@ -790,6 +842,8 @@ class AniDmWindow(Adw.ApplicationWindow):
             self.library.refresh()
         elif visible == "continue":
             self.continue_view.refresh()
+        if self.home._loaded_once:
+            self.home.refresh_continue_shelf()
         return False
 
     def _refresh_catalog_if_stale(self):
@@ -1075,6 +1129,56 @@ class AniDmApp(Adw.Application):
             .relation-btn {
                 border-radius: 12px;
                 padding: 6px 12px;
+            }
+            .ep-card {
+                background-color: alpha(@card_bg_color, 0.85);
+                border: 1px solid alpha(currentColor, 0.08);
+                border-radius: 14px;
+                padding: 10px 12px;
+                transition: background-color 140ms ease, border-color 140ms ease;
+            }
+            .ep-card:hover {
+                background-color: alpha(@accent_bg_color, 0.10);
+                border-color: alpha(@accent_bg_color, 0.28);
+            }
+            .ep-thumb-frame {
+                border-radius: 10px;
+                border: 1px solid alpha(currentColor, 0.12);
+                background-color: #14161f;
+                box-shadow: 0 3px 10px rgba(0, 0, 0, 0.24);
+            }
+            .ep-thumb-btn {
+                padding: 0;
+                border-radius: 10px;
+            }
+            .ep-card-title {
+                font-weight: 700;
+                font-size: 14px;
+            }
+            .ep-badge-dl {
+                background-color: rgba(22, 101, 52, 0.22);
+                border: 1px solid rgba(74, 222, 128, 0.32);
+                color: #4ade80;
+                border-radius: 999px;
+                padding: 2px 8px;
+                font-size: 11px;
+                font-weight: 700;
+            }
+            .ep-badge-sub {
+                background-color: alpha(currentColor, 0.08);
+                color: alpha(currentColor, 0.72);
+                border-radius: 999px;
+                padding: 2px 8px;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            .ep-badge-busy {
+                background-color: alpha(@accent_bg_color, 0.20);
+                color: @accent_color;
+                border-radius: 999px;
+                padding: 2px 8px;
+                font-size: 11px;
+                font-weight: 700;
             }
         """)
         Gtk.StyleContext.add_provider_for_display(

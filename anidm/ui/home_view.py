@@ -13,8 +13,9 @@ from gi.repository import Adw, GLib, Gtk, Pango
 
 from ..library import scan_library
 from ..metadata.anilist import current_anime_season, next_anime_season
+from .continue_view import _episode_label
 from .episode_page import EpisodePage
-from .widgets import format_media_type, format_timestamp, score_css_class
+from .widgets import format_media_type, format_timestamp, play_file, score_css_class
 
 HERO_HEIGHT = 365
 CARD_W, CARD_H = 154, 220
@@ -77,6 +78,9 @@ class HomeView(Gtk.Box):
 
         self.hero_slot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.content_box.append(self.hero_slot)
+
+        self.continue_slot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.content_box.append(self.continue_slot)
 
         self.dynamic_shelves = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=22)
         self.content_box.append(self.dynamic_shelves)
@@ -231,11 +235,15 @@ class HomeView(Gtk.Box):
         self._hero_items = self._pick_hero_items(feeds)
         self._hero_index = 0
         self._build_hero()
+        for item in self._hero_items[1:]:
+            art = getattr(item, "banner_url", None) or item.cover_url_large or item.cover_url
+            if art:
+                import hashlib
+                cache_name = "banner_" + hashlib.md5(art.encode()).hexdigest() + ".img"
+                self.window.prefetch_image(art, cache_name, h=380)
 
+        self.refresh_continue_shelf()
         self._clear_box(self.dynamic_shelves)
-
-        if continue_items and self.window.config.show_continue_on_home:
-            self.dynamic_shelves.append(self._build_continue_shelf(continue_items))
 
         season_name, year = current_anime_season()
         season_title = f"New This Season · {season_name.capitalize()} {year}"
@@ -445,9 +453,7 @@ class HomeView(Gtk.Box):
 
         art_url = getattr(info, "banner_url", None) or info.cover_url_large or info.cover_url
         if art_url:
-            self.window.cover_pool.submit(
-                self.window._load_banner_url, art_url, self._hero_picture
-            )
+            self.window._load_banner_url(art_url, self._hero_picture)
 
     def _start_hero_timer(self):
         self.stop_timers()
@@ -489,7 +495,56 @@ class HomeView(Gtk.Box):
         )
         adj.set_value(target)
 
-    def _build_shelf_shell(self, title, subtitle, min_height, step_px):
+    def refresh_continue_shelf(self):
+        self._clear_box(self.continue_slot)
+        if not self.window.config.show_continue_on_home:
+            self.continue_slot.set_visible(False)
+            return
+
+        in_progress, up_next = self.window.continue_view._collect_items()
+        cards = []
+        for _ts, info, _folder, mp4, entry in in_progress[:8]:
+            ep_lbl = _episode_label(mp4)
+            pos = format_timestamp(entry.position_sec)
+            status = (
+                f"{ep_lbl} · Resume {pos}"
+                if entry.duration_sec <= 0
+                else f"{ep_lbl} · {pos} / {format_timestamp(entry.duration_sec)}"
+            )
+            cards.append((info, mp4, entry.progress, status, entry.position_sec, ep_lbl))
+        for _ts, info, _folder, mp4 in up_next[:8]:
+            ep_lbl = _episode_label(mp4)
+            cards.append((info, mp4, None, f"Up Next · {ep_lbl}", 0.0, f"Up Next · {ep_lbl}"))
+
+        if not cards:
+            self.continue_slot.set_visible(False)
+            return
+
+        section, row = self._build_shelf_shell(
+            "Continue Watching",
+            "Pick up right where you left off",
+            min_height=WIDE_H + 28,
+            step_px=(WIDE_W + 14) * 2,
+            action_label="See All",
+            action_cb=lambda _b: self.window.view_stack.set_visible_child_name("continue"),
+        )
+        for info, mp4, progress, status_text, start_sec, badge in cards:
+            row.append(
+                self._make_wide_card(
+                    info,
+                    progress,
+                    status_text,
+                    mp4=mp4,
+                    start_sec=start_sec,
+                    badge=badge,
+                )
+            )
+        self.continue_slot.append(section)
+        self.continue_slot.set_visible(True)
+
+    def _build_shelf_shell(
+        self, title, subtitle, min_height, step_px, action_label=None, action_cb=None
+    ):
         section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
 
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -519,6 +574,11 @@ class HomeView(Gtk.Box):
 
         nav = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         nav.set_valign(Gtk.Align.CENTER)
+        if action_label and action_cb:
+            see_all = Gtk.Button(label=action_label)
+            see_all.add_css_class("flat")
+            see_all.connect("clicked", action_cb)
+            nav.append(see_all)
         prev_btn = Gtk.Button(icon_name="go-previous-symbolic")
         prev_btn.add_css_class("circular")
         prev_btn.add_css_class("flat")
@@ -565,27 +625,40 @@ class HomeView(Gtk.Box):
             row.append(self._make_wide_card(info, progress, status_text))
         return section
 
-    def _make_wide_card(self, info, progress, status_text):
+    def _make_wide_card(
+        self, info, progress, status_text, mp4=None, start_sec=0.0, badge=None
+    ):
         frame = Gtk.Overlay()
         frame.add_css_class("wide-card-frame")
         frame.set_overflow(Gtk.Overflow.HIDDEN)
         frame.set_size_request(WIDE_W, WIDE_H)
+        frame.set_halign(Gtk.Align.START)
+        frame.set_valign(Gtk.Align.START)
+        frame.set_hexpand(False)
+        frame.set_vexpand(False)
 
         art_url = getattr(info, "banner_url", None) or info.cover_url_large or info.cover_url
         if art_url:
             picture = Gtk.Picture()
             picture.set_content_fit(Gtk.ContentFit.COVER)
             picture.set_can_shrink(True)
+            picture.set_hexpand(False)
+            picture.set_vexpand(False)
             picture.set_size_request(WIDE_W, WIDE_H)
             frame.set_child(picture)
-            self.window.cover_pool.submit(
-                self.window._load_banner_url, art_url, picture, WIDE_H, WIDE_W
-            )
+            self.window._load_banner_url(art_url, picture, WIDE_H, WIDE_W)
         else:
+            fallback = Gtk.Box()
+            fallback.set_size_request(WIDE_W, WIDE_H)
             icon = Gtk.Image(icon_name="video-x-generic-symbolic")
             icon.set_pixel_size(48)
             icon.add_css_class("dim-label")
-            frame.set_child(icon)
+            icon.set_halign(Gtk.Align.CENTER)
+            icon.set_valign(Gtk.Align.CENTER)
+            icon.set_hexpand(True)
+            icon.set_vexpand(True)
+            fallback.append(icon)
+            frame.set_child(fallback)
 
         scrim = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         scrim.add_css_class("wide-card-scrim")
@@ -618,20 +691,43 @@ class HomeView(Gtk.Box):
         scrim.append(play_icon)
         frame.add_overlay(scrim)
 
-        bar = Gtk.ProgressBar()
-        bar.set_fraction(max(0.04, min(1.0, progress)))
-        bar.add_css_class("continue-bar")
-        bar.set_valign(Gtk.Align.END)
-        bar.set_hexpand(True)
-        frame.add_overlay(bar)
+        if badge:
+            b_pill = Gtk.Label(label=badge)
+            b_pill.add_css_class("format-badge")
+            b_pill.set_halign(Gtk.Align.START)
+            b_pill.set_valign(Gtk.Align.START)
+            b_pill.set_margin_top(8)
+            b_pill.set_margin_start(8)
+            frame.add_overlay(b_pill)
+
+        if progress is not None:
+            bar = Gtk.ProgressBar()
+            bar.set_fraction(max(0.04, min(1.0, progress)))
+            bar.add_css_class("continue-bar")
+            bar.set_valign(Gtk.Align.END)
+            bar.set_hexpand(True)
+            frame.add_overlay(bar)
 
         btn = Gtk.Button()
         btn.add_css_class("flat")
         btn.add_css_class("home-card")
+        btn.set_valign(Gtk.Align.START)
         btn.set_child(frame)
         btn.set_tooltip_text(f"{info.title or info.romaji} · {status_text}")
-        btn.connect("clicked", self._on_card_clicked, info)
+        if mp4 is not None:
+            btn.connect("clicked", self._on_wide_play, mp4, start_sec)
+        else:
+            btn.connect("clicked", self._on_card_clicked, info)
         return btn
+
+    def _on_wide_play(self, _btn, mp4, start_sec):
+        cfg = self.window.config
+        play_file(
+            mp4,
+            start_sec=start_sec,
+            player_mode=cfg.player_mode,
+            player_command=cfg.player_command,
+        )
 
     def _build_shelf(self, title, subtitle, items, ranked=False):
         section, row = self._build_shelf_shell(
@@ -657,9 +753,7 @@ class HomeView(Gtk.Box):
             picture.set_can_shrink(True)
             picture.set_size_request(CARD_W, CARD_H)
             poster.set_child(picture)
-            self.window.cover_pool.submit(
-                self.window._load_cover_sized, info, picture, CARD_W, CARD_H
-            )
+            self.window._load_cover_sized(info, picture, CARD_W, CARD_H)
         else:
             icon = Gtk.Image(icon_name="video-x-generic-symbolic")
             icon.set_pixel_size(64)
