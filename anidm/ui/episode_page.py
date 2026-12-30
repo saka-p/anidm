@@ -718,7 +718,7 @@ class EpisodePage(Adw.NavigationPage):
         play_btn.set_valign(Gtk.Align.CENTER)
         play_btn.set_visible(False)
         play_btn.connect("clicked", self._on_row_play, ep)
-        thumb_btn.connect("clicked", lambda _b, e=ep, pb=play_btn: self._on_row_play(pb, e))
+        thumb_btn.connect("clicked", lambda _b, c=card: self._on_thumb_clicked(c))
 
         menu_btn = Gtk.MenuButton()
         menu_btn.set_icon_name("view-more-symbolic")
@@ -749,9 +749,40 @@ class EpisodePage(Adw.NavigationPage):
         card._status_spinner = spinner
         card._menu_btn = menu_btn
         card._play_btn = play_btn
+        card._thumb_btn = thumb_btn
         card._menu_state = None
+
+        click = Gtk.GestureClick()
+        click.set_button(1)
+        click.connect("released", self._on_card_clicked, card)
+        card.add_controller(click)
+
         self._update_row_meta(card)
         return card
+
+    @staticmethod
+    def _is_inside(widget, ancestor):
+        cur = widget
+        while cur is not None:
+            if cur is ancestor:
+                return True
+            cur = cur.get_parent()
+        return False
+
+    def _on_card_clicked(self, _gesture, _n_press, x, y, card):
+        if card._status.get_visible_child_name() != "select":
+            return
+        target = card.pick(x, y, Gtk.PickFlags.DEFAULT)
+        for control in (card._check, card._play_btn, card._menu_btn, card._thumb_btn):
+            if self._is_inside(target, control):
+                return
+        card._check.set_active(not card._check.get_active())
+
+    def _on_thumb_clicked(self, card):
+        if card._status.get_visible_child_name() == "select":
+            card._check.set_active(not card._check.get_active())
+            return
+        self._on_row_play(card._play_btn, card._episode)
 
     def _on_loaded(self, anime, episodes):
         self._clear_list()
@@ -806,7 +837,14 @@ class EpisodePage(Adw.NavigationPage):
         ]
 
     def _update_download_btn(self):
-        selected = sum(1 for r in self._rows() if r._check.get_active())
+        selected = 0
+        for r in self._rows():
+            is_sel = r._check.get_active() and r._status.get_visible_child_name() == "select"
+            if is_sel:
+                selected += 1
+                r.add_css_class("ep-card-selected")
+            else:
+                r.remove_css_class("ep-card-selected")
         noun = "Episode" if selected == 1 else "Episodes"
         self._dl_toast_lbl.set_label(
             f"Download {selected} {noun}" if selected else "Download"

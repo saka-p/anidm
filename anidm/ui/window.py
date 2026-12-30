@@ -1325,6 +1325,10 @@ class AniDmApp(Adw.Application):
                 background-color: alpha(@accent_bg_color, 0.10);
                 border-color: alpha(@accent_bg_color, 0.28);
             }
+            .ep-card-selected {
+                background-color: alpha(@accent_bg_color, 0.16);
+                border-color: alpha(@accent_bg_color, 0.50);
+            }
             .ep-thumb-frame {
                 border-radius: 10px;
                 border: 1px solid alpha(currentColor, 0.12);
