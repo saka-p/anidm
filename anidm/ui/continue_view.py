@@ -80,19 +80,19 @@ class ContinueView(Gtk.Box):
         header_row.append(refresh_btn)
         header_row.append(prefs_btn)
 
-        self.sections_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24)
+        self.sections_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=28)
 
-        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
-        content.set_margin_top(16)
-        content.set_margin_bottom(28)
-        content.set_margin_start(20)
-        content.set_margin_end(20)
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=20)
+        content.set_margin_top(20)
+        content.set_margin_bottom(36)
+        content.set_margin_start(28)
+        content.set_margin_end(28)
         content.append(header_row)
         content.append(self.sections_box)
 
         clamp = Adw.Clamp()
-        clamp.set_maximum_size(1600)
-        clamp.set_tightening_threshold(1200)
+        clamp.set_maximum_size(1480)
+        clamp.set_tightening_threshold(1120)
         clamp.set_child(content)
 
         scroller = Gtk.ScrolledWindow()
@@ -363,7 +363,7 @@ class ContinueView(Gtk.Box):
         self.stack.set_visible_child_name("content")
 
     def _build_section(self, title, subtitle, cards):
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         head = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         t_lbl = Gtk.Label(label=title, xalign=0)
         t_lbl.add_css_class("title-2")
@@ -378,8 +378,8 @@ class ContinueView(Gtk.Box):
         flow.set_halign(Gtk.Align.START)
         flow.set_valign(Gtk.Align.START)
         flow.set_homogeneous(True)
-        flow.set_column_spacing(14)
-        flow.set_row_spacing(14)
+        flow.set_column_spacing(16)
+        flow.set_row_spacing(16)
         flow.set_min_children_per_line(1)
         flow.set_max_children_per_line(6)
         for card in cards:

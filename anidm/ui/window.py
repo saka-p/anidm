@@ -103,7 +103,7 @@ class AniDmWindow(Adw.ApplicationWindow):
         self.search_entry.connect("activate", self._on_search)
 
         search_bar_clamp = Adw.Clamp()
-        search_bar_clamp.set_maximum_size(680)
+        search_bar_clamp.set_maximum_size(760)
         search_bar_clamp.set_child(self.search_entry)
 
         self._browse_page = 1
@@ -192,8 +192,8 @@ class AniDmWindow(Adw.ApplicationWindow):
         self.results.set_halign(Gtk.Align.START)
         self.results.set_valign(Gtk.Align.START)
         self.results.set_homogeneous(True)
-        self.results.set_column_spacing(10)
-        self.results.set_row_spacing(14)
+        self.results.set_column_spacing(14)
+        self.results.set_row_spacing(18)
         self.results.set_min_children_per_line(2)
         self.results.set_max_children_per_line(12)
         self.results.connect("child-activated", self._on_child_activated)
@@ -201,8 +201,8 @@ class AniDmWindow(Adw.ApplicationWindow):
         self.load_more_btn = Gtk.Button(label="Load More")
         self.load_more_btn.add_css_class("pill")
         self.load_more_btn.set_halign(Gtk.Align.CENTER)
-        self.load_more_btn.set_margin_top(12)
-        self.load_more_btn.set_margin_bottom(12)
+        self.load_more_btn.set_margin_top(16)
+        self.load_more_btn.set_margin_bottom(16)
         self.load_more_btn.set_visible(False)
         self.load_more_btn.connect("clicked", self._on_load_more)
 
@@ -211,8 +211,8 @@ class AniDmWindow(Adw.ApplicationWindow):
         results_box.append(self.load_more_btn)
 
         results_clamp = Adw.Clamp()
-        results_clamp.set_maximum_size(1600)
-        results_clamp.set_tightening_threshold(1200)
+        results_clamp.set_maximum_size(1480)
+        results_clamp.set_tightening_threshold(1120)
         results_clamp.set_child(results_box)
 
         scroller = Gtk.ScrolledWindow()
@@ -244,11 +244,11 @@ class AniDmWindow(Adw.ApplicationWindow):
         self.search_stack.add_named(self.search_empty, "empty")
         self.search_stack.add_named(scroller, "results")
 
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        box.set_margin_top(16)
-        box.set_margin_bottom(16)
-        box.set_margin_start(16)
-        box.set_margin_end(16)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        box.set_margin_top(20)
+        box.set_margin_bottom(28)
+        box.set_margin_start(28)
+        box.set_margin_end(28)
         box.append(search_bar_clamp)
         box.append(filter_clamp)
         box.append(self.spinner)
@@ -1408,6 +1408,13 @@ class AniDmApp(Adw.Application):
                 min-height: 32px;
                 padding: 2px 10px;
                 font-size: 12px;
+            }
+            .download-toast {
+                background-color: rgba(20, 23, 33, 0.94);
+                border: 1px solid alpha(@accent_bg_color, 0.45);
+                border-radius: 999px;
+                padding: 6px 8px 6px 8px;
+                box-shadow: 0 10px 30px rgba(0, 0, 0, 0.48);
             }
         """)
         Gtk.StyleContext.add_provider_for_display(

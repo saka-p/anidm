@@ -53,17 +53,12 @@ class EpisodePage(Adw.NavigationPage):
         actions.add_action(mark_u)
         self.insert_action_group("ep", actions)
 
-        self.download_btn = Gtk.Button(label="Download")
-        self.download_btn.add_css_class("suggested-action")
-        self.download_btn.set_sensitive(False)
-        self.download_btn.connect("clicked", self._on_download)
-
         header = Adw.HeaderBar()
         self._queue_btn = self.window._make_queue_btn()
         header.pack_start(self._queue_btn)
-        header.pack_end(self.download_btn)
 
         self.pick_btn = Gtk.Button(label="Wrong match?")
+        self.pick_btn.add_css_class("flat")
         self.pick_btn.connect("clicked", self._on_pick)
         header.pack_end(self.pick_btn)
 
@@ -75,18 +70,18 @@ class EpisodePage(Adw.NavigationPage):
         banner_overlay.set_hexpand(True)
         banner_overlay.set_vexpand(False)
         banner_overlay.set_valign(Gtk.Align.START)
-        banner_overlay.set_size_request(-1, 272)
+        banner_overlay.set_size_request(-1, 288)
 
         self._banner_picture = Gtk.Picture()
         self._banner_picture.set_content_fit(Gtk.ContentFit.COVER)
         self._banner_picture.set_can_shrink(True)
         self._banner_picture.set_hexpand(True)
         self._banner_picture.set_vexpand(False)
-        self._banner_picture.set_size_request(-1, 272)
+        self._banner_picture.set_size_request(-1, 288)
         banner_overlay.set_child(self._banner_picture)
 
         cover_frame = Gtk.Box()
-        cover_frame.set_size_request(156, 224)
+        cover_frame.set_size_request(164, 236)
         cover_frame.add_css_class("detail-cover")
         cover_frame.set_overflow(Gtk.Overflow.HIDDEN)
         cover_frame.set_valign(Gtk.Align.CENTER)
@@ -99,7 +94,7 @@ class EpisodePage(Adw.NavigationPage):
         cover.set_can_shrink(True)
         cover.set_hexpand(False)
         cover.set_vexpand(False)
-        cover.set_size_request(156, 224)
+        cover.set_size_request(164, 236)
         cover_frame.append(cover)
         self._detail_cover = cover
 
@@ -110,13 +105,18 @@ class EpisodePage(Adw.NavigationPage):
         title_main = Gtk.Label(label=info.english or info.romaji or "")
         title_main.add_css_class("detail-title")
         title_main.set_wrap(True)
+        title_main.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        title_main.set_lines(2)
+        title_main.set_ellipsize(Pango.EllipsizeMode.END)
+        title_main.set_hexpand(True)
         title_main.set_xalign(0)
         titles.append(title_main)
 
         if info.romaji and info.romaji != (info.english or ""):
             title_sub = Gtk.Label(label=info.romaji)
             title_sub.add_css_class("detail-sub")
-            title_sub.set_wrap(True)
+            title_sub.set_ellipsize(Pango.EllipsizeMode.END)
+            title_sub.set_hexpand(True)
             title_sub.set_xalign(0)
             titles.append(title_sub)
 
@@ -188,21 +188,23 @@ class EpisodePage(Adw.NavigationPage):
         self.match_label = Gtk.Label()
         self.match_label.add_css_class("detail-sub")
         self.match_label.add_css_class("caption")
+        self.match_label.set_ellipsize(Pango.EllipsizeMode.END)
+        self.match_label.set_hexpand(True)
         self.match_label.set_xalign(0)
-        self.match_label.set_valign(Gtk.Align.CENTER)
-        hero_actions.append(self.match_label)
+        self.match_label.set_margin_top(2)
         titles.append(hero_actions)
+        titles.append(self.match_label)
 
-        detail_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=22)
+        detail_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=26)
         detail_row.add_css_class("detail-banner-scrim")
         detail_row.set_hexpand(True)
         detail_row.set_vexpand(False)
-        cover_frame.set_margin_top(24)
-        cover_frame.set_margin_bottom(24)
-        cover_frame.set_margin_start(22)
-        titles.set_margin_top(24)
-        titles.set_margin_bottom(24)
-        titles.set_margin_end(22)
+        cover_frame.set_margin_top(26)
+        cover_frame.set_margin_bottom(26)
+        cover_frame.set_margin_start(26)
+        titles.set_margin_top(26)
+        titles.set_margin_bottom(26)
+        titles.set_margin_end(26)
         detail_row.append(cover_frame)
         detail_row.append(titles)
         banner_overlay.add_overlay(detail_row)
@@ -274,11 +276,11 @@ class EpisodePage(Adw.NavigationPage):
 
         self.listbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
 
-        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        content.set_margin_top(16)
-        content.set_margin_start(16)
-        content.set_margin_end(16)
-        content.set_margin_bottom(28)
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        content.set_margin_top(20)
+        content.set_margin_start(28)
+        content.set_margin_end(28)
+        content.set_margin_bottom(88)
         content.append(banner_overlay)
         content.append(self.synopsis)
         content.append(self.more_btn)
@@ -289,7 +291,8 @@ class EpisodePage(Adw.NavigationPage):
         content.append(self.listbox)
 
         clamp = Adw.Clamp()
-        clamp.set_maximum_size(940)
+        clamp.set_maximum_size(1220)
+        clamp.set_tightening_threshold(960)
         clamp.set_child(content)
 
         list_scroller = Gtk.ScrolledWindow()
@@ -299,9 +302,45 @@ class EpisodePage(Adw.NavigationPage):
 
         self.stack.add_named(list_scroller, "list")
 
+        # Clickable floating download toast revealed when episodes are selected
+        self._dl_toast_lbl = Gtk.Label(label="Download")
+        dl_btn_inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        dl_btn_inner.append(Gtk.Image(icon_name="folder-download-symbolic"))
+        dl_btn_inner.append(self._dl_toast_lbl)
+        self.download_btn = Gtk.Button()
+        self.download_btn.set_child(dl_btn_inner)
+        self.download_btn.add_css_class("suggested-action")
+        self.download_btn.add_css_class("pill")
+        self.download_btn.set_sensitive(False)
+        self.download_btn.connect("clicked", self._on_download)
+
+        clear_sel_btn = Gtk.Button(icon_name="window-close-symbolic")
+        clear_sel_btn.add_css_class("flat")
+        clear_sel_btn.add_css_class("circular")
+        clear_sel_btn.set_tooltip_text("Clear selection")
+        clear_sel_btn.connect("clicked", self._on_clear_selection)
+
+        toast_pill = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        toast_pill.add_css_class("download-toast")
+        toast_pill.append(self.download_btn)
+        toast_pill.append(clear_sel_btn)
+
+        self.download_revealer = Gtk.Revealer()
+        self.download_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_UP)
+        self.download_revealer.set_transition_duration(200)
+        self.download_revealer.set_halign(Gtk.Align.CENTER)
+        self.download_revealer.set_valign(Gtk.Align.END)
+        self.download_revealer.set_margin_bottom(22)
+        self.download_revealer.set_reveal_child(False)
+        self.download_revealer.set_child(toast_pill)
+
+        page_overlay = Gtk.Overlay()
+        page_overlay.set_child(self.stack)
+        page_overlay.add_overlay(self.download_revealer)
+
         toolbar = Adw.ToolbarView()
         toolbar.add_top_bar(header)
-        toolbar.set_content(self.stack)
+        toolbar.set_content(page_overlay)
         self.set_child(toolbar)
 
         self.stack.set_visible_child_name("list")
@@ -768,11 +807,22 @@ class EpisodePage(Adw.NavigationPage):
 
     def _update_download_btn(self):
         selected = sum(1 for r in self._rows() if r._check.get_active())
-        self.download_btn.set_label(f"Download ({selected})" if selected else "Download")
+        noun = "Episode" if selected == 1 else "Episodes"
+        self._dl_toast_lbl.set_label(
+            f"Download {selected} {noun}" if selected else "Download"
+        )
+        self.download_btn.set_sensitive(selected > 0 and self.anime is not None)
+        self.download_revealer.set_reveal_child(selected > 0)
         selectable = self._selectable_rows()
         all_checked = bool(selectable) and all(r._check.get_active() for r in selectable)
         self.select_all_btn.set_label("Clear" if all_checked else "Select All")
         self.select_all_btn.set_visible(bool(selectable))
+
+    def _on_clear_selection(self, _btn):
+        for r in self._rows():
+            if r._check.get_active():
+                r._check.set_active(False)
+        self._update_download_btn()
 
     def _on_toggle_select_all(self, _btn):
         selectable = self._selectable_rows()
@@ -785,15 +835,16 @@ class EpisodePage(Adw.NavigationPage):
         self._update_download_btn()
 
     def _on_download(self, _btn):
-        selected = [row._episode for row in self._rows() if row._check.get_active()]
-        if not selected:
-            self.window.toasts.add_toast(Adw.Toast(title="Select at least one episode."))
+        selected_rows = [row for row in self._rows() if row._check.get_active()]
+        if not selected_rows:
             return
-        season_dir = self._ep_path(selected[0]).parent
+        season_dir = self._ep_path(selected_rows[0]._episode).parent
         season_dir.mkdir(parents=True, exist_ok=True)
         write_sidecar(season_dir, self.info)
-        for ep in selected:
-            self.window.manager.enqueue(self.anime, ep)
+        for row in selected_rows:
+            row._check.set_active(False)
+            self.window.manager.enqueue(self.anime, row._episode)
+        self._update_download_btn()
 
     def _make_episode_menu(self, ep, downloaded, watched=False, trackable=False):
         menu = Gio.Menu()
@@ -951,6 +1002,7 @@ class EpisodePage(Adw.NavigationPage):
     def reload_for_backend(self):
         self.anime = None
         self.download_btn.set_sensitive(False)
+        self.download_revealer.set_reveal_child(False)
         self.primary_play_btn.set_visible(False)
         self.list_spinner.set_visible(True)
         self._clear_list()

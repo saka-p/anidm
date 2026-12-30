@@ -16,7 +16,7 @@ from ..metadata.anilist import current_anime_season, next_anime_season
 from .episode_page import EpisodePage
 from .widgets import format_media_type, format_timestamp, score_css_class
 
-HERO_HEIGHT = 365
+HERO_HEIGHT = 380
 CARD_W, CARD_H = 154, 220
 WIDE_W, WIDE_H = 272, 156
 HERO_ROTATE_SECONDS = 9
@@ -69,11 +69,11 @@ class HomeView(Gtk.Box):
         retry_btn.connect("clicked", lambda _b: self.load(force_refresh=True))
         self.error_page.set_child(retry_btn)
 
-        self.content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=22)
-        self.content_box.set_margin_top(14)
-        self.content_box.set_margin_bottom(28)
-        self.content_box.set_margin_start(20)
-        self.content_box.set_margin_end(20)
+        self.content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=28)
+        self.content_box.set_margin_top(20)
+        self.content_box.set_margin_bottom(36)
+        self.content_box.set_margin_start(28)
+        self.content_box.set_margin_end(28)
 
         self.hero_slot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.content_box.append(self.hero_slot)
@@ -84,12 +84,12 @@ class HomeView(Gtk.Box):
         self.bookmarks_slot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.content_box.append(self.bookmarks_slot)
 
-        self.dynamic_shelves = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=22)
+        self.dynamic_shelves = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=28)
         self.content_box.append(self.dynamic_shelves)
 
         clamp = Adw.Clamp()
-        clamp.set_maximum_size(1520)
-        clamp.set_tightening_threshold(1100)
+        clamp.set_maximum_size(1480)
+        clamp.set_tightening_threshold(1120)
         clamp.set_child(self.content_box)
 
         scroller = Gtk.ScrolledWindow()
