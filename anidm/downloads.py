@@ -1,7 +1,7 @@
 import os
 import signal
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 
 
@@ -22,6 +22,7 @@ class DownloadJob:
     eta: str = ""
     error: str = ""
     reported: bool = False
+    id: int = 0
 
 
 class DownloadManager:
@@ -32,6 +33,7 @@ class DownloadManager:
         self.audio = audio
         self.on_change = on_change
         self._jobs = []
+        self._next_id = 0
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
         self._paused = False
@@ -42,8 +44,9 @@ class DownloadManager:
         self._worker.start()
 
     def enqueue(self, anime, episode):
-        job = DownloadJob(anime=anime, episode=episode)
         with self._cond:
+            self._next_id += 1
+            job = DownloadJob(anime=anime, episode=episode, id=self._next_id)
             self._jobs.append(job)
             self._cond.notify()
         self._notify()
@@ -78,6 +81,74 @@ class DownloadManager:
 
     def is_paused(self):
         return self._paused
+
+    def snapshot(self):
+        with self._lock:
+            return [replace(j) for j in self._jobs]
+
+    def job_for(self, anime, episode):
+        with self._lock:
+            matches = [
+                j
+                for j in self._jobs
+                if j.anime.slug == anime.slug
+                and j.episode.number == episode.number
+            ]
+            if not matches:
+                return None
+            for status in (Status.DOWNLOADING, Status.QUEUED, Status.ERROR):
+                for j in matches:
+                    if j.status == status:
+                        return replace(j)
+            return replace(matches[-1])
+
+    def cancel(self, job_id):
+        notify = False
+        with self._cond:
+            job = next((j for j in self._jobs if j.id == job_id), None)
+            if job is None:
+                return False
+            if job.status == Status.QUEUED:
+                self._jobs.remove(job)
+                notify = True
+            elif job.status == Status.DOWNLOADING:
+                self._interrupt = "cancel_one"
+                if self._current_proc is not None:
+                    self._kill_locked(self._current_proc)
+                notify = True
+            else:
+                return False
+        if notify:
+            self._notify()
+        return True
+
+    def retry(self, job_id):
+        with self._cond:
+            job = next((j for j in self._jobs if j.id == job_id), None)
+            if job is None or job.status != Status.ERROR:
+                return False
+            job.status = Status.QUEUED
+            job.percent = 0.0
+            job.speed = ""
+            job.eta = ""
+            job.error = ""
+            job.reported = False
+            self._cond.notify()
+        self._notify()
+        return True
+
+    def clear_finished(self):
+        with self._lock:
+            before = len(self._jobs)
+            self._jobs = [
+                j
+                for j in self._jobs
+                if j.status not in (Status.DONE, Status.ERROR)
+            ]
+            removed = before - len(self._jobs)
+        if removed:
+            self._notify()
+        return removed
 
     def _kill_locked(self, proc):
         try:
@@ -153,6 +224,9 @@ class DownloadManager:
                     job.status = Status.QUEUED
                     job.percent = 0.0
                 elif interrupt == "stop":
+                    if job in self._jobs:
+                        self._jobs.remove(job)
+                elif interrupt == "cancel_one":
                     if job in self._jobs:
                         self._jobs.remove(job)
                 elif error is not None:

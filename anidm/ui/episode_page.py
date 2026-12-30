@@ -15,6 +15,7 @@ from gi.repository import Adw, Gio, GLib, GObject, Gtk, Pango
 from ..downloads import Status
 from ..library import write_sidecar
 from ..synopsis_fading import SynopsisFading
+from ..watch_state import stream_key
 from .picker_page import PickerPage
 from .widgets import (
     format_media_type,
@@ -701,6 +702,16 @@ class EpisodePage(Adw.NavigationPage):
             layout=self.window.library_layout,
         )
 
+    def _stream_watch_key(self, ep):
+        slug = self.anime.slug if self.anime else norm_title(self.info.title)
+        return stream_key(self.info.anilist_id, ep.number, fallback_slug=slug)
+
+    def _watch_target(self, ep):
+        path = self._ep_path(ep)
+        if path.exists():
+            return path
+        return self._stream_watch_key(ep)
+
     def _on_selection_changed(self, _check):
         self._update_download_btn()
 
@@ -739,15 +750,15 @@ class EpisodePage(Adw.NavigationPage):
         for ep in selected:
             self.window.manager.enqueue(self.anime, ep)
 
-    def _make_episode_menu(self, ep, downloaded, watched=False):
+    def _make_episode_menu(self, ep, downloaded, watched=False, trackable=False):
         menu = Gio.Menu()
-        if downloaded:
+        if downloaded or trackable:
             if watched:
                 menu.append("Mark unwatched", f"ep.mark_unwatched::{ep.number}")
             else:
                 menu.append("Mark watched", f"ep.mark_watched::{ep.number}")
-        menu.append("Redownload", f"ep.redownload::{ep.number}")
         if downloaded:
+            menu.append("Redownload", f"ep.redownload::{ep.number}")
             menu.append("Delete", f"ep.delete::{ep.number}")
         return Gtk.PopoverMenu.new_from_model(menu)
 
@@ -789,18 +800,37 @@ class EpisodePage(Adw.NavigationPage):
         spinner.start()
         btn.set_child(spinner)
         anime = self.anime
+        info = self.info
         backend = self.window.backend
         cfg = self.window.config
+        skey = self._stream_watch_key(ep)
+        start_sec = self.window.watch_store.resume_position(skey)
 
         def worker():
             try:
                 stream_info = backend.resolve_stream(
                     anime, ep, audio=cfg.audio_default
                 )
+                if cfg.track_watch_history:
+                    self.window.watch_store.record_stream(
+                        skey,
+                        title=info.title or anime.title,
+                        episode_number=str(ep.number),
+                        anilist_id=info.anilist_id,
+                        total_episodes=info.episodes or anime.episodes,
+                        cover_url=info.cover_url,
+                        banner_url=getattr(info, "banner_url", None),
+                    )
+                    self.window.mpris.register_stream(
+                        stream_info.get("url"),
+                        skey,
+                        title=stream_info.get("title"),
+                    )
                 stream_media(
                     stream_info,
                     player_mode=cfg.player_mode,
                     player_command=cfg.player_command,
+                    start_sec=start_sec,
                 )
             except Exception as e:
                 GLib.idle_add(self._on_stream_done, btn, ep, str(e))
@@ -817,12 +847,27 @@ class EpisodePage(Adw.NavigationPage):
             self.window.toasts.add_toast(
                 Adw.Toast(title=f"Stream failed for Ep {ep.number}: {error}")
             )
+        else:
+            self.refresh_download_states()
+            if self.window.home._loaded_once:
+                self.window.home.refresh_continue_shelf()
         return False
 
     def _act_mark_watched(self, _action, param):
         ep = self._episode_by_number(param.get_string())
         if ep is not None:
-            self.window.watch_store.set_watched(self._ep_path(ep), True)
+            target = self._watch_target(ep)
+            if isinstance(target, str):
+                self.window.watch_store.record_stream(
+                    target,
+                    title=self.info.title or (self.anime.title if self.anime else ""),
+                    episode_number=str(ep.number),
+                    anilist_id=self.info.anilist_id,
+                    total_episodes=self.info.episodes or (self.anime.episodes if self.anime else None),
+                    cover_url=self.info.cover_url,
+                    banner_url=getattr(self.info, "banner_url", None),
+                )
+            self.window.watch_store.set_watched(target, True)
             self.refresh_download_states()
             if self.window.home._loaded_once:
                 self.window.home.refresh_continue_shelf()
@@ -830,7 +875,8 @@ class EpisodePage(Adw.NavigationPage):
     def _act_mark_unwatched(self, _action, param):
         ep = self._episode_by_number(param.get_string())
         if ep is not None:
-            self.window.watch_store.set_watched(self._ep_path(ep), False)
+            target = self._watch_target(ep)
+            self.window.watch_store.set_watched(target, False)
             self.refresh_download_states()
             if self.window.home._loaded_once:
                 self.window.home.refresh_continue_shelf()
@@ -931,34 +977,41 @@ class EpisodePage(Adw.NavigationPage):
 
         primary_resume = None
         primary_next_dl = None
+        primary_next_stream = None
         primary_first = None
 
         for row in self._rows():
             ep = row._episode
             if primary_first is None:
                 primary_first = row
-            st = self.window.manager.status_for(self.anime, ep)
+            job = self.window.manager.job_for(self.anime, ep)
+            st = job.status if job is not None else None
             is_dl = ep.number in downloaded
             watched = False
             resume_sec = 0.0
             progress_frac = None
 
-            if is_dl and watch_store is not None:
-                ep_path = self._ep_path(ep)
-                entry = watch_store.get(ep_path)
-                watched = bool(entry and entry.watched)
-                resume_sec = watch_store.resume_position(ep_path)
-                if entry is not None and not watched and entry.position_sec >= min_sec:
-                    progress_frac = entry.progress
-                    if primary_resume is None:
-                        primary_resume = (row, resume_sec)
-                elif not watched and primary_next_dl is None:
-                    primary_next_dl = row
+            if watch_store is not None:
+                target = self._ep_path(ep) if is_dl else (self._stream_watch_key(ep) if can_stream else None)
+                if target is not None:
+                    entry = watch_store.get(target)
+                    watched = bool(entry and entry.watched)
+                    resume_sec = watch_store.resume_position(target)
+                    if entry is not None and not watched and entry.position_sec >= min_sec:
+                        progress_frac = entry.progress
+                        if primary_resume is None:
+                            primary_resume = (row, resume_sec)
+                    elif is_dl and not watched and primary_next_dl is None:
+                        primary_next_dl = row
+                    elif can_stream and not is_dl and not watched and primary_next_stream is None:
+                        primary_next_stream = row
 
             if st == Status.DOWNLOADING:
                 row._status.set_visible_child_name("busy")
                 row._status_spinner.start()
-                row._busy_chip.set_label("Downloading…")
+                pct = job.percent or 0.0
+                spd = f" · {job.speed}" if job.speed else ""
+                row._busy_chip.set_label(f"Downloading {pct:.0f}%{spd}")
                 row._busy_chip.set_visible(True)
             elif st == Status.QUEUED:
                 row._status.set_visible_child_name("queued")
@@ -976,10 +1029,13 @@ class EpisodePage(Adw.NavigationPage):
 
             row._dl_chip.set_visible(is_dl and st not in (Status.DOWNLOADING, Status.QUEUED))
 
-            if progress_frac is not None:
+            if st == Status.DOWNLOADING:
+                row._thumb_bar.set_fraction(max(0.02, min(1.0, (job.percent or 0.0) / 100.0)))
+                row._thumb_bar.set_visible(True)
+            elif progress_frac is not None:
                 row._thumb_bar.set_fraction(max(0.04, min(1.0, progress_frac)))
                 row._thumb_bar.set_visible(True)
-            elif is_dl and watched:
+            elif (is_dl or can_stream) and watched:
                 row._thumb_bar.set_fraction(1.0)
                 row._thumb_bar.set_visible(True)
             else:
@@ -988,11 +1044,11 @@ class EpisodePage(Adw.NavigationPage):
             badge = row._watch_badge
             badge.remove_css_class("ep-badge-watched")
             badge.remove_css_class("ep-badge-resume")
-            if is_dl and watched:
+            if (is_dl or can_stream) and watched:
                 badge.set_label("Watched")
                 badge.add_css_class("ep-badge-watched")
                 badge.set_visible(True)
-            elif is_dl and resume_sec >= min_sec:
+            elif (is_dl or can_stream) and resume_sec >= min_sec:
                 badge.set_label(f"Resume {format_timestamp(resume_sec)}")
                 badge.add_css_class("ep-badge-resume")
                 badge.set_visible(True)
@@ -1000,7 +1056,7 @@ class EpisodePage(Adw.NavigationPage):
                 badge.set_visible(False)
 
             row._menu_btn.set_visible(
-                st in (Status.DOWNLOADING, Status.QUEUED) or is_dl
+                st in (Status.DOWNLOADING, Status.QUEUED) or is_dl or can_stream
             )
             row._play_btn.set_visible(is_dl or can_stream)
             if is_dl:
@@ -1014,12 +1070,16 @@ class EpisodePage(Adw.NavigationPage):
                 row._play_btn.set_tooltip_text(f"Resume from {format_timestamp(resume_sec)}")
             elif is_dl:
                 row._play_btn.set_tooltip_text("Play downloaded episode")
+            elif can_stream and resume_sec >= min_sec:
+                row._play_btn.set_tooltip_text(f"Resume stream from {format_timestamp(resume_sec)}")
             elif can_stream:
                 row._play_btn.set_tooltip_text(f"Stream via {self.window.backend.name}")
 
-            menu_state = (is_dl, watched)
+            menu_state = (is_dl, watched, can_stream)
             if getattr(row, "_menu_state", None) != menu_state:
-                row._menu_btn.set_popover(self._make_episode_menu(ep, is_dl, watched))
+                row._menu_btn.set_popover(
+                    self._make_episode_menu(ep, is_dl, watched, trackable=can_stream)
+                )
                 row._menu_state = menu_state
 
         if primary_resume is not None:
@@ -1033,9 +1093,10 @@ class EpisodePage(Adw.NavigationPage):
             self._primary_row = primary_next_dl
             self._primary_play_lbl.set_label(f"Play Episode {primary_next_dl._episode.number}")
             self.primary_play_btn.set_visible(True)
-        elif can_stream and primary_first is not None:
-            self._primary_row = primary_first
-            self._primary_play_lbl.set_label(f"Stream Episode {primary_first._episode.number}")
+        elif can_stream and (primary_next_stream is not None or primary_first is not None):
+            pick = primary_next_stream or primary_first
+            self._primary_row = pick
+            self._primary_play_lbl.set_label(f"Stream Episode {pick._episode.number}")
             self.primary_play_btn.set_visible(True)
         else:
             self._primary_row = None

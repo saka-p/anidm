@@ -107,6 +107,27 @@ class TestAniCliBackend(unittest.TestCase):
         self.assertEqual(custom_cmd[:2], ["mpv", "--fullscreen"])
         self.assertEqual(custom_cmd[-1], "https://cdn.example/master.m3u8")
 
+        mpv_resume = build_stream_command(
+            info,
+            which_fn=lambda name: "/usr/bin/mpv" if name == "mpv" else None,
+            start_sec=125.7,
+        )
+        self.assertIn("--start=125", mpv_resume)
+
+        mpv_no_resume = build_stream_command(
+            info,
+            which_fn=lambda name: "/usr/bin/mpv" if name == "mpv" else None,
+            start_sec=3.0,
+        )
+        self.assertFalse(any(a.startswith("--start=") for a in mpv_no_resume))
+
+        vlc_resume = build_stream_command(
+            info,
+            which_fn=lambda name: "/usr/bin/vlc" if name == "vlc" else None,
+            start_sec=310.2,
+        )
+        self.assertIn("--start-time=310", vlc_resume)
+
 
 if __name__ == "__main__":
     unittest.main()

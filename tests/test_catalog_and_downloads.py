@@ -1,5 +1,6 @@
 import importlib.util
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -17,6 +18,15 @@ def _load_cf_curl():
     return mod
 
 
+def _wait_until(predicate, timeout=3.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
+
+
 class _FakeBackend:
     def __init__(self, fail=False):
         self.fail = fail
@@ -29,6 +39,56 @@ class _FakeBackend:
             self.done_event.set()
             raise RuntimeError("simulated download error")
         self.done_event.set()
+        return str(Path(dest_dir) / f"{episode.number}.mp4")
+
+
+class _StallingBackend:
+    def __init__(self):
+        self.started = threading.Event()
+        self.terminated = threading.Event()
+        self.calls = 0
+        self._lock = threading.Lock()
+
+    def download(self, anime, episode, dest_dir, on_progress=None, on_proc=None):
+        with self._lock:
+            self.calls += 1
+            call = self.calls
+        if call == 1:
+            terminated = self.terminated
+
+            class _Proc:
+                pid = 9999999
+
+                def terminate(inner):
+                    terminated.set()
+
+            if on_proc:
+                on_proc(_Proc())
+            self.started.set()
+            deadline = time.monotonic() + 3.0
+            while not terminated.is_set() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            if terminated.is_set():
+                raise RuntimeError("terminated")
+        if on_progress:
+            on_progress(100.0, "0", "0")
+        return str(Path(dest_dir) / f"{episode.number}.mp4")
+
+
+class _PhasedBackend:
+    def __init__(self):
+        self.calls = 0
+        self.second_started = threading.Event()
+        self.release_second = threading.Event()
+        self._lock = threading.Lock()
+
+    def download(self, anime, episode, dest_dir, on_progress=None, on_proc=None):
+        with self._lock:
+            self.calls += 1
+            call = self.calls
+        if call >= 2:
+            self.second_started.set()
+            self.release_second.wait(timeout=3)
         return str(Path(dest_dir) / f"{episode.number}.mp4")
 
 
@@ -94,6 +154,166 @@ class TestCatalogDownloadsAndCurl(unittest.TestCase):
         self.assertEqual(headers["Referer"], "https://animepahe.pw")
         self.assertEqual(cookies, {"cf_clearance": "abc123", "other": "xyz"})
         self.assertEqual(data, '{"k":1}')
+
+    def test_snapshot_job_for_and_ids(self):
+        anime = Anime(slug="s1", title="Test", episodes=2, year=2025)
+        ep1 = Episode(number=1, session="e1", duration="24:00", audio="jpn")
+        ep2 = Episode(number=2, session="e2", duration="24:00", audio="jpn")
+        mgr = DownloadManager(_FakeBackend(), "/tmp/lib")
+        mgr.pause()
+        job1 = mgr.enqueue(anime, ep1)
+        job2 = mgr.enqueue(anime, ep2)
+
+        self.assertEqual((job1.id, job2.id), (1, 2))
+        snap = mgr.snapshot()
+        self.assertEqual([j.id for j in snap], [1, 2])
+        self.assertEqual([j.status for j in snap], [Status.QUEUED, Status.QUEUED])
+        self.assertIsNot(snap[0], job1)
+
+        snap[0].status = Status.DONE
+        self.assertEqual(mgr.snapshot()[0].status, Status.QUEUED)
+
+        found = mgr.job_for(anime, ep2)
+        self.assertIsNotNone(found)
+        self.assertEqual(found.id, job2.id)
+        self.assertIsNot(found, job2)
+        self.assertIsNone(
+            mgr.job_for(
+                anime,
+                Episode(number=99, session="e99", duration="24:00", audio="jpn"),
+            )
+        )
+
+        self.assertTrue(mgr.cancel(job1.id))
+        self.assertTrue(mgr.cancel(job2.id))
+        self.assertEqual(mgr.snapshot(), [])
+        mgr.resume()
+
+    def test_job_for_prefers_active_over_older_done(self):
+        anime = Anime(slug="s1", title="Test", episodes=2, year=2025)
+        ep = Episode(number=1, session="e1", duration="24:00", audio="jpn")
+        backend = _PhasedBackend()
+        mgr = DownloadManager(backend, "/tmp/lib")
+
+        first = mgr.enqueue(anime, ep)
+        self.assertTrue(_wait_until(lambda: first.status == Status.DONE))
+
+        second = mgr.enqueue(anime, ep)
+        self.assertTrue(backend.second_started.wait(timeout=3))
+        active = mgr.job_for(anime, ep)
+        self.assertIsNotNone(active)
+        self.assertEqual(active.id, second.id)
+        self.assertEqual(active.status, Status.DOWNLOADING)
+
+        backend.release_second.set()
+        self.assertTrue(_wait_until(lambda: second.status == Status.DONE))
+        done = mgr.job_for(anime, ep)
+        self.assertEqual(done.id, second.id)
+        self.assertEqual(done.status, Status.DONE)
+        self.assertEqual(mgr.clear_finished(), 2)
+        self.assertEqual(mgr.snapshot(), [])
+
+    def test_cancel_queued_job_keeps_paused_state(self):
+        anime = Anime(slug="s1", title="Test", episodes=1, year=2025)
+        ep = Episode(number=1, session="e1", duration="24:00", audio="jpn")
+        mgr = DownloadManager(_FakeBackend(), "/tmp/lib")
+        mgr.pause()
+        job = mgr.enqueue(anime, ep)
+
+        self.assertTrue(mgr.is_paused())
+        self.assertTrue(mgr.cancel(job.id))
+        self.assertTrue(mgr.is_paused())
+        self.assertEqual(mgr.snapshot(), [])
+        self.assertFalse(mgr.cancel(job.id))
+        mgr.resume()
+
+    def test_cancel_active_job_leaves_queued_jobs_untouched(self):
+        anime = Anime(slug="s1", title="Test", episodes=2, year=2025)
+        ep1 = Episode(number=1, session="e1", duration="24:00", audio="jpn")
+        ep2 = Episode(number=2, session="e2", duration="24:00", audio="jpn")
+        backend = _StallingBackend()
+        mgr = DownloadManager(backend, "/tmp/lib")
+
+        first = mgr.enqueue(anime, ep1)
+        self.assertTrue(backend.started.wait(timeout=3))
+        second = mgr.enqueue(anime, ep2)
+        self.assertEqual([j.id for j in mgr.snapshot()], [first.id, second.id])
+
+        self.assertTrue(mgr.cancel(first.id))
+        self.assertFalse(mgr.is_paused())
+        self.assertTrue(_wait_until(lambda: second.status == Status.DONE))
+        remaining = mgr.snapshot()
+        self.assertEqual([j.id for j in remaining], [second.id])
+        self.assertEqual(remaining[0].status, Status.DONE)
+        self.assertFalse(mgr.cancel(first.id))
+
+    def test_retry_failed_job_resets_state(self):
+        anime = Anime(slug="s1", title="Test", episodes=1, year=2025)
+        ep = Episode(number=1, session="e1", duration="24:00", audio="jpn")
+        backend = _FakeBackend(fail=True)
+        mgr = DownloadManager(backend, "/tmp/lib")
+        job = mgr.enqueue(anime, ep)
+        self.assertTrue(backend.done_event.wait(timeout=3))
+        self.assertTrue(_wait_until(lambda: job.status == Status.ERROR))
+
+        drained = mgr.drain_errors()
+        self.assertEqual(len(drained), 1)
+        self.assertTrue(drained[0].reported)
+        self.assertFalse(mgr.retry(999))
+
+        mgr.pause()
+        backend.fail = False
+        backend.done_event.clear()
+        self.assertTrue(mgr.retry(job.id))
+        retried = mgr.job_for(anime, ep)
+        self.assertEqual(retried.status, Status.QUEUED)
+        self.assertEqual(retried.percent, 0.0)
+        self.assertEqual(retried.speed, "")
+        self.assertEqual(retried.eta, "")
+        self.assertEqual(retried.error, "")
+        self.assertFalse(retried.reported)
+        self.assertFalse(mgr.retry(job.id))
+
+        mgr.resume()
+        self.assertTrue(backend.done_event.wait(timeout=3))
+        self.assertTrue(_wait_until(lambda: job.status == Status.DONE))
+        self.assertFalse(mgr.retry(job.id))
+
+    def test_clear_finished_removes_done_and_error_only(self):
+        anime = Anime(slug="s1", title="Test", episodes=3, year=2025)
+        ep1 = Episode(number=1, session="e1", duration="24:00", audio="jpn")
+        ep2 = Episode(number=2, session="e2", duration="24:00", audio="jpn")
+        ep3 = Episode(number=3, session="e3", duration="24:00", audio="jpn")
+        backend = _FakeBackend(fail=True)
+        mgr = DownloadManager(backend, "/tmp/lib")
+        notifications = []
+        mgr.on_change = lambda: notifications.append(1)
+
+        err = mgr.enqueue(anime, ep1)
+        self.assertTrue(backend.done_event.wait(timeout=3))
+        self.assertTrue(_wait_until(lambda: err.status == Status.ERROR))
+
+        backend.fail = False
+        backend.done_event.clear()
+        done = mgr.enqueue(anime, ep2)
+        self.assertTrue(backend.done_event.wait(timeout=3))
+        self.assertTrue(_wait_until(lambda: done.status == Status.DONE))
+
+        mgr.pause()
+        queued = mgr.enqueue(anime, ep3)
+        before = len(notifications)
+        self.assertEqual(mgr.clear_finished(), 2)
+        self.assertGreater(len(notifications), before)
+        remaining = mgr.snapshot()
+        self.assertEqual([j.id for j in remaining], [queued.id])
+        self.assertEqual(remaining[0].status, Status.QUEUED)
+
+        before = len(notifications)
+        self.assertEqual(mgr.clear_finished(), 0)
+        self.assertEqual(len(notifications), before)
+
+        self.assertTrue(mgr.cancel(queued.id))
+        mgr.resume()
 
 
 if __name__ == "__main__":

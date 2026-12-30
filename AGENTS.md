@@ -11,11 +11,11 @@ Shared engineering guide for AI agents maintaining `anidm` (GTK4/libadwaita anim
 ## Architecture Map
 
 - `anidm/gui.py`: Entrypoint for `python3 -m anidm.gui` (re-exports UI classes from `anidm/ui/`).
-- `anidm/ui/`: GTK4/Adw UI package (`window.py`, `home_view.py`, `continue_view.py`, `library_view.py`, `episode_page.py`, `picker_page.py`, `preferences.py`, `widgets.py`).
+- `anidm/ui/`: GTK4/Adw UI package (`window.py`, `home_view.py`, `continue_view.py`, `library_view.py`, `episode_page.py`, `picker_page.py`, `queue_popover.py`, `preferences.py`, `widgets.py`).
 - `anidm/config.py`: Atomic JSON app settings (`~/.config/ani-dm/config.json`) for library dir, layout (`jellyfin` | `flat`), audio default, player mode/command, and delete confirmation.
 - `anidm/library.py`: Single source of truth for library paths (`library_root`, `library_path`, `season_episode_number`), `.anidm.json` sidecar read/write, and read-only `scan_library()` (supports both `jellyfin` and `flat` layouts).
-- `anidm/watch_state.py`: Thread-safe JSON store (`~/.local/share/ani-dm/watch_state.json`) tracking per-file playback position, duration, and watched state (>= 90%).
-- `anidm/mpris.py`: Background session D-Bus MPRIS2 monitor (`org.mpris.MediaPlayer2.*`) updating `WatchStore` for files inside the library directory.
+- `anidm/watch_state.py`: Thread-safe JSON store (`~/.local/share/ani-dm/watch_state.json`) tracking per-file and `stream://<anilist_id>/<ep>` playback position, duration, optional stream metadata, and watched state (>= 90%).
+- `anidm/mpris.py`: Background session D-Bus MPRIS2 monitor (`org.mpris.MediaPlayer2.*`) updating `WatchStore` for files inside the library directory and active registered `ani-cli` streams.
 - `anidm/synopsis_fading.py`: Custom GTK widget for fading/expanding synopsis text.
 - `anidm/backends/base.py`: `Backend` ABC and `Anime` / `Episode` dataclasses (the swappable-source seam with `warm_up`, `cleanup_temp`, `needs_flaresolverr`, `supports_catalog`, and library path delegation).
 - `anidm/backends/animepahe.py`: Animepahe search, episode listing, download invocation, and clearance reuse.
@@ -44,7 +44,7 @@ Shared engineering guide for AI agents maintaining `anidm` (GTK4/libadwaita anim
 
 ## AI Maintenance Workflow & Guardrails
 
-- **Direct edits:** Edit files directly and run `python3 -m unittest discover -s tests -v` before finishing a task. After UI or D-Bus changes, also run a live GTK4/Adw + D-Bus smoke test (using a temp `WatchStore` and mocked FlareSolverr) to verify zero runtime warnings or tracebacks.
+- **Direct edits:** Edit files directly and run `python3 -m unittest discover -s tests -v` before finishing a task. After UI or D-Bus changes, run a headless GTK4/Adw smoke test under `gtk4-broadwayd` (`GDK_BACKEND=broadway BROADWAY_DISPLAY=:77 GSK_RENDERER=cairo`, using a temp `WatchStore` and mocked FlareSolverr) so zero windows open on the user's desktop while verifying zero runtime warnings or tracebacks.
 - **No external dependencies without asking:** Stick to Python stdlib + existing deps (`PyGObject`/GTK4/Adw, `curl_cffi`, `pycryptodomex`, `yt-dlp`). Tests must run offline with stdlib `unittest` and no display server required.
 - **Ask before anything drastic:** Never run `remigrate.py --apply` on real user media, never modify `~/Videos/ani-dm`, never re-bake `anidm/data/metadata.json`, and never force-push without explicit user confirmation.
 - **Keep `ROADMAP.md` current:** When completing a task, check it off in `ROADMAP.md` and note any new follow-up items or gotchas discovered.

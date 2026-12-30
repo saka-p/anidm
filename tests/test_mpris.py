@@ -54,6 +54,35 @@ class TestMprisHelpers(unittest.TestCase):
         outside = dict(props, Metadata={"xesam:url": "file:///tmp/elsewhere/a.mp4", "mpris:length": 100})
         self.assertIsNone(parse_player_props(outside, lib))
 
+    def test_parse_player_props_matches_registered_stream(self):
+        lib = Path("/tmp/test-ani-dm")
+        registry = {
+            "https://cdn.example/master.m3u8": "stream://154587/3",
+            "Frieren · Episode 3": "stream://154587/3",
+        }
+        props = {
+            "PlaybackStatus": "Playing",
+            "Position": 420_000_000,
+            "Metadata": {
+                "xesam:url": "https://cdn.example/master.m3u8",
+                "xesam:title": "Frieren · Episode 3",
+                "mpris:length": 1440_000_000,
+            },
+        }
+        parsed = parse_player_props(props, lib, stream_registry=registry)
+        self.assertEqual(parsed, ("stream://154587/3", 420.0, 1440.0))
+
+        by_title_only = dict(
+            props,
+            Metadata={
+                "xesam:url": "https://other-cdn.example/segment.m3u8",
+                "xesam:title": "Frieren · Episode 3",
+                "mpris:length": 1440_000_000,
+            },
+        )
+        parsed2 = parse_player_props(by_title_only, lib, stream_registry=registry)
+        self.assertEqual(parsed2, ("stream://154587/3", 420.0, 1440.0))
+
 
 if __name__ == "__main__":
     unittest.main()

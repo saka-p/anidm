@@ -123,6 +123,7 @@ def build_stream_command(
     stream_info,
     player_mode="default",
     player_command="",
+    start_sec=0.0,
     which_fn=shutil.which,
 ):
     """Build an argv list to stream an HLS/direct URL in mpv, vlc, or a custom player."""
@@ -152,6 +153,8 @@ def build_stream_command(
             cmd.append(f"--referrer={referer}")
         if origin:
             cmd.append(f"--http-header-fields=Origin: {origin}")
+        if start_sec and start_sec >= 5.0 and not any(a.startswith("--start=") for a in cmd[1:]):
+            cmd.append(f"--start={int(start_sec)}")
         if sub_url:
             cmd.append(f"--sub-file={sub_url}")
         elif is_hls:
@@ -161,6 +164,8 @@ def build_stream_command(
             cmd.append(f"--meta-title={title}")
         if referer:
             cmd.append(f"--http-referrer={referer}")
+        if start_sec and start_sec >= 5.0 and not any(a.startswith("--start-time=") for a in cmd[1:]):
+            cmd.append(f"--start-time={int(start_sec)}")
         if sub_url:
             cmd.append(f"--input-slave={sub_url}")
 
@@ -168,12 +173,13 @@ def build_stream_command(
     return cmd
 
 
-def stream_media(stream_info, player_mode="default", player_command=""):
+def stream_media(stream_info, player_mode="default", player_command="", start_sec=0.0):
     """Launch an external media player to stream stream_info."""
     cmd = build_stream_command(
         stream_info,
         player_mode=player_mode,
         player_command=player_command,
+        start_sec=start_sec,
     )
     if cmd:
         subprocess.Popen(cmd, start_new_session=True)

@@ -16,9 +16,28 @@ WATCHED_THRESHOLD = 0.90
 
 RESUME_MIN_SECONDS = 5.0
 
+STREAM_PREFIX = "stream://"
+
+
+def is_stream_key(key):
+    """Return True when key identifies a stream entry rather than a file."""
+    return isinstance(key, str) and key.startswith(STREAM_PREFIX)
+
+
+def stream_key(anilist_id, episode_number, fallback_slug=""):
+    """Build a stable watch key for a streamed episode."""
+    if anilist_id:
+        try:
+            return f"{STREAM_PREFIX}{int(anilist_id)}/{episode_number}"
+        except (TypeError, ValueError):
+            pass
+    return f"{STREAM_PREFIX}slug:{fallback_slug}/{episode_number}"
+
 
 def normalize_path(path):
     """Return the canonical key used for a media path."""
+    if is_stream_key(path):
+        return path
     return str(Path(path).resolve(strict=False))
 
 
@@ -29,6 +48,12 @@ class WatchEntry:
     duration_sec: float = 0.0
     watched: bool = False
     updated_at: float = 0.0
+    title: str = ""
+    episode_number: str = ""
+    anilist_id: int | None = None
+    total_episodes: int | None = None
+    cover_url: str | None = None
+    banner_url: str | None = None
 
     @property
     def progress(self):
@@ -92,12 +117,44 @@ class WatchStore:
                 updated = float(value.get("updated_at") or 0.0)
             except (TypeError, ValueError):
                 continue
+            title = value.get("title", "")
+            if not isinstance(title, str):
+                title = "" if title is None else str(title)
+            episode_number = value.get("episode_number", "")
+            if not isinstance(episode_number, str):
+                episode_number = (
+                    "" if episode_number is None else str(episode_number)
+                )
+            anilist_id = value.get("anilist_id")
+            if anilist_id is not None:
+                try:
+                    anilist_id = int(anilist_id)
+                except (TypeError, ValueError):
+                    anilist_id = None
+            total_episodes = value.get("total_episodes")
+            if total_episodes is not None:
+                try:
+                    total_episodes = int(total_episodes)
+                except (TypeError, ValueError):
+                    total_episodes = None
+            cover_url = value.get("cover_url")
+            if not isinstance(cover_url, str):
+                cover_url = None
+            banner_url = value.get("banner_url")
+            if not isinstance(banner_url, str):
+                banner_url = None
             entries[key_norm] = WatchEntry(
                 path=key_norm,
                 position_sec=position,
                 duration_sec=duration,
                 watched=watched,
                 updated_at=updated,
+                title=title,
+                episode_number=episode_number,
+                anilist_id=anilist_id,
+                total_episodes=total_episodes,
+                cover_url=cover_url,
+                banner_url=banner_url,
             )
         return entries
 
@@ -133,6 +190,19 @@ class WatchStore:
         return dataclasses.replace(entry)
 
     @staticmethod
+    def _metadata_fields(entry):
+        if entry is None:
+            return {}
+        return {
+            "title": entry.title,
+            "episode_number": entry.episode_number,
+            "anilist_id": entry.anilist_id,
+            "total_episodes": entry.total_episodes,
+            "cover_url": entry.cover_url,
+            "banner_url": entry.banner_url,
+        }
+
+    @staticmethod
     def _in_folder(entry_path, folder_norm):
         try:
             return Path(entry_path).is_relative_to(Path(folder_norm))
@@ -160,6 +230,7 @@ class WatchStore:
                 duration_sec=duration,
                 watched=watched,
                 updated_at=time.time(),
+                **self._metadata_fields(existing),
             )
             self._entries[key] = entry
             self._save_locked()
@@ -180,8 +251,70 @@ class WatchStore:
                 duration_sec=duration,
                 watched=watched,
                 updated_at=time.time(),
+                **self._metadata_fields(existing),
             )
             self._entries[key] = entry
+            self._save_locked()
+            return self._copy(entry)
+
+    def record_stream(
+        self,
+        key,
+        *,
+        title="",
+        episode_number="",
+        anilist_id=None,
+        total_episodes=None,
+        cover_url=None,
+        banner_url=None,
+        position_sec=None,
+        duration_sec=None,
+    ):
+        key_norm = normalize_path(key)
+        with self._lock:
+            existing = self._entries.get(key_norm)
+            position = existing.position_sec if existing is not None else 0.0
+            duration = existing.duration_sec if existing is not None else 0.0
+            watched = existing.watched if existing is not None else False
+            if position_sec is not None:
+                position = float(position_sec)
+            if duration_sec is not None:
+                duration = float(duration_sec)
+            if duration > 0 and position / duration >= self.watched_threshold:
+                watched = True
+            entry = WatchEntry(
+                path=key_norm,
+                position_sec=position,
+                duration_sec=duration,
+                watched=watched,
+                updated_at=time.time(),
+                title=title or (existing.title if existing is not None else ""),
+                episode_number=episode_number
+                or (existing.episode_number if existing is not None else ""),
+                anilist_id=(
+                    anilist_id
+                    if anilist_id is not None
+                    else (existing.anilist_id if existing is not None else None)
+                ),
+                total_episodes=(
+                    total_episodes
+                    if total_episodes is not None
+                    else (
+                        existing.total_episodes if existing is not None else None
+                    )
+                ),
+                cover_url=(
+                    cover_url
+                    if cover_url is not None
+                    else (existing.cover_url if existing is not None else None)
+                ),
+                banner_url=(
+                    banner_url
+                    if banner_url is not None
+                    else (existing.banner_url if existing is not None else None)
+                ),
+            )
+            self._entries[key_norm] = entry
             self._save_locked()
             return self._copy(entry)
 
@@ -206,6 +339,16 @@ class WatchStore:
     def all_entries(self):
         with self._lock:
             entries = [self._copy(entry) for entry in self._entries.values()]
+        entries.sort(key=lambda entry: entry.updated_at, reverse=True)
+        return entries
+
+    def stream_entries(self):
+        with self._lock:
+            entries = [
+                self._copy(entry)
+                for entry in self._entries.values()
+                if is_stream_key(entry.path)
+            ]
         entries.sort(key=lambda entry: entry.updated_at, reverse=True)
         return entries
 

@@ -1,4 +1,4 @@
-"""MPRIS2 session D-Bus monitor for tracking external video playback."""
+"""MPRIS2 session D-Bus monitor for tracking local and streamed video playback."""
 
 import threading
 import urllib.parse
@@ -51,29 +51,46 @@ def extract_mpris_media(metadata):
     return (uri if isinstance(uri, str) else None), duration_sec
 
 
-def parse_player_props(props, library_dir=LIBRARY_DIR):
-    """Parse MPRIS Player properties into (path, pos_sec, dur_sec) or None."""
+def parse_player_props(props, library_dir=LIBRARY_DIR, stream_registry=None):
+    """Parse MPRIS Player properties into (watch_key, pos_sec, dur_sec) or None.
+
+    watch_key is a Path for local files inside library_dir, or a 'stream://...'
+    string when the player's URL or title matches an entry in stream_registry.
+    """
     if not isinstance(props, dict):
         return None
     status = props.get("PlaybackStatus")
     if status not in ("Playing", "Paused"):
         return None
-    uri, duration_sec = extract_mpris_media(props.get("Metadata"))
-    path = file_uri_to_path(uri)
-    if path is None or not is_under_library(path, library_dir):
-        return None
+    metadata = props.get("Metadata")
+    uri, duration_sec = extract_mpris_media(metadata)
     pos_us = props.get("Position") or 0
     try:
         pos_sec = max(0.0, float(pos_us) / 1_000_000.0)
     except (TypeError, ValueError):
         pos_sec = 0.0
-    return path, pos_sec, duration_sec
+
+    path = file_uri_to_path(uri)
+    if path is not None and is_under_library(path, library_dir):
+        return path, pos_sec, duration_sec
+
+    if stream_registry:
+        title = metadata.get("xesam:title") if isinstance(metadata, dict) else None
+        key = None
+        if uri and uri in stream_registry:
+            key = stream_registry[uri]
+        elif title and title in stream_registry:
+            key = stream_registry[title]
+        if key:
+            return key, pos_sec, duration_sec
+
+    return None
 
 
 class MprisMonitor:
     """Polls session D-Bus MPRIS2 players in a background thread."""
 
-    def __init__(self, watch_store, library_dir=LIBRARY_DIR, on_update=None, poll_interval=5.0):
+    def __init__(self, watch_store, library_dir=LIBRARY_DIR, on_update=None, poll_interval=3.0):
         self.watch_store = watch_store
         self.library_dir = Path(library_dir)
         self.on_update = on_update
@@ -81,6 +98,24 @@ class MprisMonitor:
         self._stop = threading.Event()
         self._thread = None
         self._last_pos = {}
+        self._stream_lock = threading.Lock()
+        self._active_streams = {}
+
+    def register_stream(self, stream_url, watch_key, title=None):
+        """Associate an active stream URL and/or player title with a watch_key."""
+        with self._stream_lock:
+            if stream_url:
+                self._active_streams[stream_url] = watch_key
+            if title:
+                self._active_streams[title] = watch_key
+            # Bound registry size to avoid unbounded growth over long sessions.
+            if len(self._active_streams) > 64:
+                oldest = next(iter(self._active_streams))
+                self._active_streams.pop(oldest, None)
+
+    def _stream_snapshot(self):
+        with self._stream_lock:
+            return dict(self._active_streams)
 
     def start(self):
         if self._thread is not None and self._thread.is_alive():
@@ -123,6 +158,7 @@ class MprisMonitor:
             None,
         )
         names = [n for n in res.unpack()[0] if n.startswith(MPRIS_PREFIX)]
+        stream_reg = self._stream_snapshot()
         for name in names:
             try:
                 props_var = bus.call_sync(
@@ -140,15 +176,15 @@ class MprisMonitor:
                 continue
 
             props = props_var.unpack()[0]
-            parsed = parse_player_props(props, self.library_dir)
+            parsed = parse_player_props(props, self.library_dir, stream_registry=stream_reg)
             if parsed is None:
                 continue
-            path, pos_sec, dur_sec = parsed
-            key = str(path.resolve(strict=False))
+            target, pos_sec, dur_sec = parsed
+            key = target if isinstance(target, str) else str(target.resolve(strict=False))
             prev = self._last_pos.get(key)
             if prev is not None and abs(pos_sec - prev) < 1.0:
                 continue
             self._last_pos[key] = pos_sec
-            entry = self.watch_store.update_progress(path, pos_sec, dur_sec)
+            entry = self.watch_store.update_progress(target, pos_sec, dur_sec)
             if self.on_update:
                 self.on_update(entry)

@@ -27,12 +27,12 @@ from .episode_page import EpisodePage
 from .home_view import HomeView
 from .library_view import LibraryView
 from .preferences import PreferencesDialog
+from .queue_popover import QueuePopover
 from .widgets import (
     COVER_CACHE,
     COVER_H,
     COVER_MARGIN,
     COVER_W,
-    ProgressRing,
     format_media_type,
     scale_crop,
     score_css_class,
@@ -64,8 +64,6 @@ class AniDmWindow(Adw.ApplicationWindow):
         self._img_local = threading.local()
         self._texture_cache = OrderedDict()
         self._texture_cache_max = 260
-        self._dl_toast = None
-        self._dl_user_dismissed = False
         self._queue_btns = []
         self.manager = DownloadManager(
             self.backend,
@@ -203,42 +201,83 @@ class AniDmWindow(Adw.ApplicationWindow):
         self.set_content(self.toasts)
 
     def _make_queue_btn(self):
-        btn = Gtk.Button()
+        btn = Gtk.MenuButton()
         btn.add_css_class("flat")
-        btn.set_tooltip_text("Show downloads")
+        btn.set_tooltip_text("Download queue")
 
         spinner = Gtk.Spinner()
         pause_icon = Gtk.Image(icon_name="media-playback-pause-symbolic")
+        done_icon = Gtk.Image(icon_name="object-select-symbolic")
+        done_icon.add_css_class("success")
+        err_icon = Gtk.Image(icon_name="dialog-warning-symbolic")
+        err_icon.add_css_class("error")
+
         stack = Gtk.Stack()
         stack.add_named(spinner, "busy")
         stack.add_named(pause_icon, "paused")
-        btn.set_child(stack)
+        stack.add_named(done_icon, "done")
+        stack.add_named(err_icon, "error")
+
+        count_lbl = Gtk.Label()
+        count_lbl.add_css_class("caption")
+        count_lbl.add_css_class("numeric")
+
+        inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+        inner.append(stack)
+        inner.append(count_lbl)
+        btn.set_child(inner)
+
+        popover = QueuePopover(self)
+        btn.set_popover(popover)
 
         btn.set_visible(False)
-        btn.connect("clicked", self._on_queue_btn)
         btn._spinner = spinner
         btn._stack = stack
+        btn._count_lbl = count_lbl
+        btn._popover = popover
         self._queue_btns.append(btn)
         return btn
 
-    def _set_queue_btns_visible(self, visible, paused=False):
+    def _update_queue_btns(self, jobs, paused=False):
+        from ..downloads import Status
+
+        active_or_queued = sum(
+            1 for j in jobs if j.status in (Status.DOWNLOADING, Status.QUEUED)
+        )
+        failed = sum(1 for j in jobs if j.status == Status.ERROR)
+        visible = bool(jobs)
+
         for btn in self._queue_btns:
             btn.set_visible(visible)
-            if visible and not paused:
-                btn._stack.set_visible_child_name("busy")
-                btn._spinner.start()
+            if not visible:
+                btn._spinner.stop()
+                continue
+            if active_or_queued > 0:
+                if paused:
+                    btn._spinner.stop()
+                    btn._stack.set_visible_child_name("paused")
+                else:
+                    btn._stack.set_visible_child_name("busy")
+                    btn._spinner.start()
+                btn._count_lbl.set_label(str(active_or_queued))
+                btn._count_lbl.set_visible(True)
+            elif failed > 0:
+                btn._spinner.stop()
+                btn._stack.set_visible_child_name("error")
+                btn._count_lbl.set_label(str(failed))
+                btn._count_lbl.set_visible(True)
             else:
                 btn._spinner.stop()
-                btn._stack.set_visible_child_name("paused")
+                btn._stack.set_visible_child_name("done")
+                btn._count_lbl.set_visible(False)
+
+            if btn._popover.get_visible():
+                btn._popover.refresh()
 
     def _on_page_popped(self, _navview, page):
         btn = getattr(page, "_queue_btn", None)
         if btn is not None and btn in self._queue_btns:
             self._queue_btns.remove(btn)
-
-    def _on_queue_btn(self, _btn):
-        self._dl_user_dismissed = False
-        self._refresh_downloads()
 
     def _compute_cover_size(self):
         container_width = self.get_width() or self.get_default_size()[0]
@@ -649,56 +688,6 @@ class AniDmWindow(Adw.ApplicationWindow):
     def _on_resize(self, *args):
         pass
 
-    def _build_dl_toast(self):
-        self._dl_ring = ProgressRing(size=40)
-        self._dl_title = Gtk.Label(xalign=0)
-        self._dl_title.add_css_class("heading")
-        self._dl_title.set_ellipsize(Pango.EllipsizeMode.END)
-        self._dl_title.set_max_width_chars(22)
-        self._dl_sub = Gtk.Label(xalign=0)
-        self._dl_sub.add_css_class("dim-label")
-
-        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        text.set_hexpand(True)
-        text.append(self._dl_title)
-        text.append(self._dl_sub)
-
-        self._dl_pause_btn = Gtk.Button()
-        self._dl_pause_btn.add_css_class("flat")
-        self._dl_pause_btn.set_valign(Gtk.Align.CENTER)
-        self._dl_pause_btn.connect("clicked", self._on_dl_pause)
-
-        stop_btn = Gtk.Button(icon_name="media-playback-stop-symbolic")
-        stop_btn.add_css_class("flat")
-        stop_btn.set_valign(Gtk.Align.CENTER)
-        stop_btn.connect("clicked", self._on_dl_stop)
-
-        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        box.append(self._dl_ring)
-        box.append(text)
-        box.append(self._dl_pause_btn)
-        box.append(stop_btn)
-
-        toast = Adw.Toast(timeout=0)
-        toast.set_custom_title(box)
-        toast.connect("dismissed", self._on_dl_toast_dismissed)
-        self._dl_toast = toast
-
-    def _on_dl_pause(self, _btn):
-        if self.manager.is_paused():
-            self.manager.resume()
-        else:
-            self.manager.pause()
-
-    def _on_dl_stop(self, _btn):
-        self.manager.stop()
-
-    def _on_dl_toast_dismissed(self, toast):
-        if self._dl_toast is toast:
-            self._dl_toast = None
-            self._dl_user_dismissed = True
-            self._refresh_downloads()
-
     def _refresh_downloads(self):
         page = self.navview.get_visible_page()
         if isinstance(page, EpisodePage):
@@ -707,48 +696,14 @@ class AniDmWindow(Adw.ApplicationWindow):
         for job in self.manager.drain_errors():
             lines = [l for l in (job.error or "").strip().splitlines() if l.strip()]
             reason = lines[-1] if lines else "unknown error"
-            self.toasts.add_toast(Adw.Toast(title=f"Episode {job.episode.number} failed: {reason}"))
+            self.toasts.add_toast(
+                Adw.Toast(title=f"Episode {job.episode.number} failed: {reason}")
+            )
 
-        pending = self.manager.pending_count()
-
-        if pending == 0:
-            t = self._dl_toast
-            self._dl_toast = None
-            self._dl_user_dismissed = False
-            self._set_queue_btns_visible(False)
-            if t is not None:
-                t.dismiss()
-            return
-
-        if self._dl_user_dismissed:
-            self._set_queue_btns_visible(True, self.manager.is_paused())
-            return
-        self._set_queue_btns_visible(False)
-
-        if self._dl_toast is None:
-            self._build_dl_toast()
-            self.toasts.add_toast(self._dl_toast)
-
+        jobs = self.manager.snapshot()
         paused = self.manager.is_paused()
-        self._dl_pause_btn.set_icon_name(
-            "media-playback-start-symbolic" if paused else "media-playback-pause-symbolic"
-        )
-
-        job = self.manager.current_job()
-        if paused:
-            self._dl_ring.set_fraction(0.0)
-            self._dl_title.set_label("Paused")
-            self._dl_sub.set_label(f"{pending} in queue")
-        elif job is not None:
-            self._dl_ring.set_fraction(job.percent / 100.0)
-            self._dl_title.set_label(f"{job.anime.title} · Ep {job.episode.number}")
-            extra = pending - 1
-            if extra > 0:
-                self._dl_sub.set_label(
-                    f"{job.speed} · {extra} more queued" if job.speed else f"{extra} more queued"
-                )
-            else:
-                self._dl_sub.set_label(job.speed or "Downloading…")
+        self._update_queue_btns(jobs, paused=paused)
+        return False
 
     @property
     def backend(self):
@@ -1179,6 +1134,18 @@ class AniDmApp(Adw.Application):
                 padding: 2px 8px;
                 font-size: 11px;
                 font-weight: 700;
+            }
+            .queue-active-card {
+                background-color: alpha(@accent_bg_color, 0.12);
+                border: 1px solid alpha(@accent_bg_color, 0.26);
+                border-radius: 12px;
+                padding: 10px 12px;
+            }
+            .queue-row {
+                background-color: alpha(@card_bg_color, 0.70);
+                border: 1px solid alpha(currentColor, 0.08);
+                border-radius: 10px;
+                padding: 6px 10px;
             }
         """)
         Gtk.StyleContext.add_provider_for_display(

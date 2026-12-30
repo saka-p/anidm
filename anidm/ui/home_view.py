@@ -13,9 +13,8 @@ from gi.repository import Adw, GLib, Gtk, Pango
 
 from ..library import scan_library
 from ..metadata.anilist import current_anime_season, next_anime_season
-from .continue_view import _episode_label
 from .episode_page import EpisodePage
-from .widgets import format_media_type, format_timestamp, play_file, score_css_class
+from .widgets import format_media_type, format_timestamp, score_css_class
 
 HERO_HEIGHT = 365
 CARD_W, CARD_H = 154, 220
@@ -501,22 +500,9 @@ class HomeView(Gtk.Box):
             self.continue_slot.set_visible(False)
             return
 
-        in_progress, up_next = self.window.continue_view._collect_items()
-        cards = []
-        for _ts, info, _folder, mp4, entry in in_progress[:8]:
-            ep_lbl = _episode_label(mp4)
-            pos = format_timestamp(entry.position_sec)
-            status = (
-                f"{ep_lbl} · Resume {pos}"
-                if entry.duration_sec <= 0
-                else f"{ep_lbl} · {pos} / {format_timestamp(entry.duration_sec)}"
-            )
-            cards.append((info, mp4, entry.progress, status, entry.position_sec, ep_lbl))
-        for _ts, info, _folder, mp4 in up_next[:8]:
-            ep_lbl = _episode_label(mp4)
-            cards.append((info, mp4, None, f"Up Next · {ep_lbl}", 0.0, f"Up Next · {ep_lbl}"))
-
-        if not cards:
+        in_progress, up_next = self.window.continue_view.collect_items()
+        items = list(in_progress[:8]) + list(up_next[:8])
+        if not items:
             self.continue_slot.set_visible(False)
             return
 
@@ -528,17 +514,8 @@ class HomeView(Gtk.Box):
             action_label="See All",
             action_cb=lambda _b: self.window.view_stack.set_visible_child_name("continue"),
         )
-        for info, mp4, progress, status_text, start_sec, badge in cards:
-            row.append(
-                self._make_wide_card(
-                    info,
-                    progress,
-                    status_text,
-                    mp4=mp4,
-                    start_sec=start_sec,
-                    badge=badge,
-                )
-            )
+        for item in items:
+            row.append(self._make_wide_card(item))
         self.continue_slot.append(section)
         self.continue_slot.set_visible(True)
 
@@ -625,9 +602,8 @@ class HomeView(Gtk.Box):
             row.append(self._make_wide_card(info, progress, status_text))
         return section
 
-    def _make_wide_card(
-        self, info, progress, status_text, mp4=None, start_sec=0.0, badge=None
-    ):
+    def _make_wide_card(self, item):
+        info = item.info
         frame = Gtk.Overlay()
         frame.add_css_class("wide-card-frame")
         frame.set_overflow(Gtk.Overflow.HIDDEN)
@@ -676,7 +652,7 @@ class HomeView(Gtk.Box):
         title.set_ellipsize(Pango.EllipsizeMode.END)
         title.set_max_width_chars(24)
 
-        sub = Gtk.Label(label=status_text, xalign=0)
+        sub = Gtk.Label(label=item.status_text, xalign=0)
         sub.add_css_class("wide-card-sub")
         text_box.append(title)
         text_box.append(sub)
@@ -691,8 +667,8 @@ class HomeView(Gtk.Box):
         scrim.append(play_icon)
         frame.add_overlay(scrim)
 
-        if badge:
-            b_pill = Gtk.Label(label=badge)
+        if item.badge:
+            b_pill = Gtk.Label(label=item.badge)
             b_pill.add_css_class("format-badge")
             b_pill.set_halign(Gtk.Align.START)
             b_pill.set_valign(Gtk.Align.START)
@@ -700,9 +676,9 @@ class HomeView(Gtk.Box):
             b_pill.set_margin_start(8)
             frame.add_overlay(b_pill)
 
-        if progress is not None:
+        if item.progress is not None:
             bar = Gtk.ProgressBar()
-            bar.set_fraction(max(0.04, min(1.0, progress)))
+            bar.set_fraction(max(0.04, min(1.0, item.progress)))
             bar.add_css_class("continue-bar")
             bar.set_valign(Gtk.Align.END)
             bar.set_hexpand(True)
@@ -713,21 +689,9 @@ class HomeView(Gtk.Box):
         btn.add_css_class("home-card")
         btn.set_valign(Gtk.Align.START)
         btn.set_child(frame)
-        btn.set_tooltip_text(f"{info.title or info.romaji} · {status_text}")
-        if mp4 is not None:
-            btn.connect("clicked", self._on_wide_play, mp4, start_sec)
-        else:
-            btn.connect("clicked", self._on_card_clicked, info)
+        btn.set_tooltip_text(f"{info.title or info.romaji} · {item.status_text}")
+        btn.connect("clicked", lambda _b, it=item: self.window.continue_view.play_item(it))
         return btn
-
-    def _on_wide_play(self, _btn, mp4, start_sec):
-        cfg = self.window.config
-        play_file(
-            mp4,
-            start_sec=start_sec,
-            player_mode=cfg.player_mode,
-            player_command=cfg.player_command,
-        )
 
     def _build_shelf(self, title, subtitle, items, ranked=False):
         section, row = self._build_shelf_shell(
