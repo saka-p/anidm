@@ -1,9 +1,11 @@
 """Main application window and Adw.Application lifecycle."""
 
+import datetime
 import hashlib
 import threading
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import gi
 
@@ -17,9 +19,16 @@ from .. import catalog, flaresolverr, meta
 from ..backends.anicli import AniCliBackend
 from ..backends.animepahe import AnimepaheBackend
 from ..backends.base import Anime
+from ..bookmarks import BookmarkStore
 from ..config import load_config, save_config
 from ..downloads import DownloadManager
-from ..metadata.anilist import AniListClient, AnimeInfo
+from ..metadata.anilist import (
+    BROWSE_FORMATS,
+    BROWSE_GENRES,
+    BROWSE_SORTS,
+    AniListClient,
+    AnimeInfo,
+)
 from ..mpris import MprisMonitor
 from ..watch_state import WatchStore
 from .continue_view import ContinueView
@@ -42,6 +51,7 @@ from .widgets import (
 class AniDmWindow(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="Ani-dm")
+        self.set_icon_name("com.saka.anidm")
         self.set_default_size(1000, 700)
         self._cover_size = (COVER_W, COVER_H)
         self.connect("notify::default-width", self._on_resize)
@@ -76,6 +86,7 @@ class AniDmWindow(Adw.ApplicationWindow):
             watched_threshold=self.config.watched_threshold / 100.0,
             resume_min_seconds=self.config.resume_min_seconds,
         )
+        self.bookmarks = BookmarkStore()
         self.mpris = MprisMonitor(
             self.watch_store,
             self.library_dir,
@@ -87,13 +98,89 @@ class AniDmWindow(Adw.ApplicationWindow):
         self.skip_delete_confirm = not self.config.confirm_delete
 
         self.search_entry = Gtk.SearchEntry()
-        self.search_entry.set_placeholder_text("Search anime by title…")
+        self.search_entry.set_placeholder_text("Search anime by title, or filter below…")
         self.search_entry.set_hexpand(True)
         self.search_entry.connect("activate", self._on_search)
 
         search_bar_clamp = Adw.Clamp()
-        search_bar_clamp.set_maximum_size(640)
+        search_bar_clamp.set_maximum_size(680)
         search_bar_clamp.set_child(self.search_entry)
+
+        self._browse_page = 1
+        self._browse_has_next = False
+        self._browse_seq = 0
+        self._updating_filters = False
+
+        self._genre_options = [None, *BROWSE_GENRES]
+        self.genre_dd = Gtk.DropDown.new_from_strings(["All Genres", *BROWSE_GENRES])
+        self.genre_dd.set_tooltip_text("Filter by genre")
+        self.genre_dd.connect("notify::selected", self._on_filter_changed)
+
+        self._season_options = [None, "WINTER", "SPRING", "SUMMER", "FALL"]
+        self.season_dd = Gtk.DropDown.new_from_strings(
+            ["Any Season", "Winter", "Spring", "Summer", "Fall"]
+        )
+        self.season_dd.set_tooltip_text("Filter by season")
+        self.season_dd.connect("notify::selected", self._on_filter_changed)
+
+        cur_year = datetime.date.today().year
+        years = list(range(cur_year + 1, 1989, -1))
+        self._year_options = [None, *years]
+        self.year_dd = Gtk.DropDown.new_from_strings(
+            ["Any Year", *(str(y) for y in years)]
+        )
+        self.year_dd.set_tooltip_text("Filter by year")
+        self.year_dd.connect("notify::selected", self._on_filter_changed)
+
+        fmt_labels = {
+            "TV": "TV",
+            "MOVIE": "Movie",
+            "OVA": "OVA",
+            "ONA": "ONA",
+            "SPECIAL": "Special",
+        }
+        self._format_options = [None, *BROWSE_FORMATS]
+        self.format_dd = Gtk.DropDown.new_from_strings(
+            ["All Formats", *(fmt_labels.get(f, f) for f in BROWSE_FORMATS)]
+        )
+        self.format_dd.set_tooltip_text("Filter by format")
+        self.format_dd.connect("notify::selected", self._on_filter_changed)
+
+        sort_labels = {
+            "POPULARITY_DESC": "Popular",
+            "SCORE_DESC": "Top Rated",
+            "TRENDING_DESC": "Trending",
+            "START_DATE_DESC": "Newest",
+        }
+        self._sort_options = list(BROWSE_SORTS)
+        self.sort_dd = Gtk.DropDown.new_from_strings(
+            [sort_labels.get(s, s) for s in self._sort_options]
+        )
+        self.sort_dd.set_tooltip_text("Sort browse results")
+        self.sort_dd.connect("notify::selected", self._on_filter_changed)
+
+        self.filter_reset_btn = Gtk.Button(label="Reset")
+        self.filter_reset_btn.add_css_class("flat")
+        self.filter_reset_btn.set_tooltip_text("Clear browse filters")
+        self.filter_reset_btn.set_visible(False)
+        self.filter_reset_btn.connect("clicked", self._on_reset_filters)
+
+        filter_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        filter_bar.add_css_class("filter-bar")
+        filter_bar.set_halign(Gtk.Align.CENTER)
+        for widget in (
+            self.genre_dd,
+            self.season_dd,
+            self.year_dd,
+            self.format_dd,
+            self.sort_dd,
+            self.filter_reset_btn,
+        ):
+            filter_bar.append(widget)
+
+        filter_clamp = Adw.Clamp()
+        filter_clamp.set_maximum_size(960)
+        filter_clamp.set_child(filter_bar)
 
         self.spinner = Adw.Spinner()
         self.spinner.set_size_request(28, 28)
@@ -111,10 +198,22 @@ class AniDmWindow(Adw.ApplicationWindow):
         self.results.set_max_children_per_line(12)
         self.results.connect("child-activated", self._on_child_activated)
 
+        self.load_more_btn = Gtk.Button(label="Load More")
+        self.load_more_btn.add_css_class("pill")
+        self.load_more_btn.set_halign(Gtk.Align.CENTER)
+        self.load_more_btn.set_margin_top(12)
+        self.load_more_btn.set_margin_bottom(12)
+        self.load_more_btn.set_visible(False)
+        self.load_more_btn.connect("clicked", self._on_load_more)
+
+        results_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        results_box.append(self.results)
+        results_box.append(self.load_more_btn)
+
         results_clamp = Adw.Clamp()
         results_clamp.set_maximum_size(1600)
         results_clamp.set_tightening_threshold(1200)
-        results_clamp.set_child(self.results)
+        results_clamp.set_child(results_box)
 
         scroller = Gtk.ScrolledWindow()
         scroller.set_child(results_clamp)
@@ -136,7 +235,7 @@ class AniDmWindow(Adw.ApplicationWindow):
         self.search_empty = Adw.StatusPage()
         self.search_empty.set_icon_name("system-search-symbolic")
         self.search_empty.set_title("Find Your Next Anime")
-        self.search_empty.set_description("Search the catalog by title, or jump in with a quick pick.")
+        self.search_empty.set_description("Search by title, pick a filter above, or try a quick pick.")
         self.search_empty.set_child(quick_box)
 
         self.search_stack = Gtk.Stack()
@@ -145,12 +244,13 @@ class AniDmWindow(Adw.ApplicationWindow):
         self.search_stack.add_named(self.search_empty, "empty")
         self.search_stack.add_named(scroller, "results")
 
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         box.set_margin_top(16)
         box.set_margin_bottom(16)
         box.set_margin_start(16)
         box.set_margin_end(16)
         box.append(search_bar_clamp)
+        box.append(filter_clamp)
         box.append(self.spinner)
         box.append(self.search_stack)
 
@@ -324,19 +424,115 @@ class AniDmWindow(Adw.ApplicationWindow):
         elif name == "home":
             self.home.ensure_loaded()
 
+    def _current_filters(self):
+        genre = self._genre_options[self.genre_dd.get_selected()]
+        season = self._season_options[self.season_dd.get_selected()]
+        year = self._year_options[self.year_dd.get_selected()]
+        fmt = self._format_options[self.format_dd.get_selected()]
+        sort = self._sort_options[self.sort_dd.get_selected()]
+        return genre, season, year, fmt, sort
+
+    def _has_active_filters(self):
+        genre, season, year, fmt, sort = self._current_filters()
+        return any(v is not None for v in (genre, season, year, fmt)) or sort != self._sort_options[0]
+
+    def _on_filter_changed(self, *_args):
+        if self._updating_filters:
+            return
+        active = self._has_active_filters()
+        self.filter_reset_btn.set_visible(active)
+        query = self.search_entry.get_text().strip()
+        if active or query:
+            self._start_search_or_browse(page=1)
+        else:
+            self.load_more_btn.set_visible(False)
+            self.search_stack.set_visible_child_name("empty")
+
+    def _on_reset_filters(self, _btn):
+        self._updating_filters = True
+        try:
+            self.genre_dd.set_selected(0)
+            self.season_dd.set_selected(0)
+            self.year_dd.set_selected(0)
+            self.format_dd.set_selected(0)
+            self.sort_dd.set_selected(0)
+        finally:
+            self._updating_filters = False
+        self.filter_reset_btn.set_visible(False)
+        query = self.search_entry.get_text().strip()
+        if query:
+            self._start_search_or_browse(page=1)
+        else:
+            self._clear_results()
+            self.load_more_btn.set_visible(False)
+            self.search_stack.set_visible_child_name("empty")
+
     def _on_quick_search(self, _btn, query):
         self.search_entry.set_text(query)
-        self._on_search(self.search_entry)
+        self._start_search_or_browse(page=1)
 
-    def _on_search(self, entry):
-        query = entry.get_text().strip()
-        if not query:
+    def _on_search(self, _entry):
+        self._start_search_or_browse(page=1)
+
+    def _on_load_more(self, _btn):
+        if self._browse_has_next:
+            self._start_search_or_browse(page=self._browse_page + 1)
+
+    def _start_search_or_browse(self, page=1):
+        query = self.search_entry.get_text().strip()
+        active_filters = self._has_active_filters()
+        if not query and not active_filters:
+            self.load_more_btn.set_visible(False)
             self.search_stack.set_visible_child_name("empty")
             return
+        self._browse_seq += 1
+        seq = self._browse_seq
+        self._browse_page = page
         self._set_loading(True)
-        threading.Thread(target=self._do_search, args=(query,), daemon=True).start()
+        if active_filters:
+            genre, season, year, fmt, sort = self._current_filters()
+            threading.Thread(
+                target=self._do_browse,
+                args=(seq, query or None, genre, season, year, fmt, sort, page),
+                daemon=True,
+            ).start()
+        else:
+            threading.Thread(
+                target=self._do_search, args=(seq, query), daemon=True
+            ).start()
 
-    def _do_search(self, query):
+    def _do_browse(self, seq, query, genre, season, year, fmt, sort, page):
+        try:
+            infos, has_next = self.anilist.browse(
+                search=query,
+                genre=genre,
+                season=season,
+                year=year,
+                fmt=fmt,
+                sort=sort,
+                page=page,
+                per_page=24,
+            )
+            items = [
+                (
+                    Anime(
+                        slug=str(info.anilist_id),
+                        title=info.title,
+                        episodes=info.episodes,
+                        year=info.year,
+                        anilist_id=info.anilist_id,
+                    ),
+                    info,
+                    True,
+                )
+                for info in infos
+            ]
+        except Exception as e:
+            GLib.idle_add(self._on_search_error, str(e), seq)
+            return
+        GLib.idle_add(self._on_search_done, items, seq, page > 1, has_next)
+
+    def _do_search(self, seq, query):
         results = catalog.search(query)
         items = [
             (Anime(slug=r["session"], title=r["title"], episodes=None, year=None), None, False)
@@ -369,13 +565,16 @@ class AniDmWindow(Adw.ApplicationWindow):
                 ]
             except Exception as e:
                 msg = backend_err or str(e)
-                GLib.idle_add(self._on_search_error, msg)
+                GLib.idle_add(self._on_search_error, msg, seq)
                 return
 
-        GLib.idle_add(self._on_search_done, items)
+        GLib.idle_add(self._on_search_done, items, seq, False, False)
 
-    def _on_search_done(self, results):
-        self._clear_results()
+    def _on_search_done(self, results, seq=None, append=False, has_next=False):
+        if seq is not None and seq != self._browse_seq:
+            return False
+        if not append:
+            self._clear_results()
         self._compute_cover_size()
         for item in results:
             if isinstance(item, tuple):
@@ -386,17 +585,23 @@ class AniDmWindow(Adw.ApplicationWindow):
                 self._make_card(anime, prefilled_info=info, from_anilist=from_al),
                 -1,
             )
-        if results:
+        self._browse_has_next = bool(has_next)
+        self.load_more_btn.set_visible(self._browse_has_next)
+        if results or append:
             self.search_stack.set_visible_child_name("results")
         else:
             self.search_empty.set_title("No Matches Found")
-            self.search_empty.set_description("Try a different spelling or romaji title.")
+            self.search_empty.set_description("Try broadening your filters or a different title.")
             self.search_stack.set_visible_child_name("empty")
         self._set_loading(False)
+        return False
 
-    def _on_search_error(self, message):
+    def _on_search_error(self, message, seq=None):
+        if seq is not None and seq != self._browse_seq:
+            return False
         self._set_loading(False)
         self.toasts.add_toast(Adw.Toast(title=f"Search failed: {message}"))
+        return False
 
     def _make_card(self, anime, prefilled_info=None, from_anilist=False):
         w, h = 154, 220
@@ -801,6 +1006,26 @@ class AniDmWindow(Adw.ApplicationWindow):
             self.home.refresh_continue_shelf()
         return False
 
+    def toggle_bookmark(self, info):
+        """Toggle an AnimeInfo in Plan to Watch and refresh dependent views."""
+        if info is None or not info.anilist_id:
+            self.toasts.add_toast(Adw.Toast(title="Couldn't bookmark: missing AniList ID"))
+            return False
+        added = self.bookmarks.toggle(info)
+        label = info.title or info.romaji or "Anime"
+        self.toasts.add_toast(
+            Adw.Toast(
+                title=f"Added {label} to Plan to Watch"
+                if added
+                else f"Removed {label} from Plan to Watch"
+            )
+        )
+        if self.home._loaded_once:
+            self.home.refresh_bookmarks()
+        if self.view_stack.get_visible_child_name() == "library":
+            self.library.refresh()
+        return added
+
     def _refresh_catalog_if_stale(self):
         if not self.backend.supports_catalog or not catalog.is_stale():
             return
@@ -816,6 +1041,10 @@ class AniDmApp(Adw.Application):
 
     def do_startup(self):
         Adw.Application.do_startup(self)
+        icons_dir = Path(__file__).resolve().parent.parent / "data" / "icons"
+        display = Gdk.Display.get_default()
+        if display is not None and icons_dir.is_dir():
+            Gtk.IconTheme.get_for_display(display).add_search_path(str(icons_dir))
         self._load_css()
         if load_config().backend == "animepahe":
             flaresolverr.start()
@@ -1146,6 +1375,39 @@ class AniDmApp(Adw.Application):
                 border: 1px solid alpha(currentColor, 0.08);
                 border-radius: 10px;
                 padding: 6px 10px;
+            }
+            .new-ep-badge {
+                background-image: linear-gradient(
+                    135deg,
+                    rgba(22, 163, 74, 0.94),
+                    rgba(5, 150, 105, 0.94)
+                );
+                color: #ffffff;
+                border-radius: 8px;
+                padding: 2px 7px;
+                font-size: 11px;
+                font-weight: 800;
+                border: 1px solid rgba(134, 239, 172, 0.45);
+                box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+            }
+            .bookmark-btn {
+                background-color: rgba(14, 16, 24, 0.62);
+                color: #ffffff;
+                border: 1px solid rgba(255, 255, 255, 0.22);
+                font-weight: 600;
+            }
+            .bookmark-btn:hover {
+                background-color: rgba(14, 16, 24, 0.84);
+            }
+            .bookmark-btn-active {
+                background-color: alpha(@accent_bg_color, 0.28);
+                border-color: alpha(@accent_bg_color, 0.65);
+                color: #ffffff;
+            }
+            .filter-bar dropdown button {
+                min-height: 32px;
+                padding: 2px 10px;
+                font-size: 12px;
             }
         """)
         Gtk.StyleContext.add_provider_for_display(

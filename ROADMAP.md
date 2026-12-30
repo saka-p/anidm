@@ -22,7 +22,7 @@ Goal: Fix known bugs from the codebase audit and create clean seams before build
   - Fall back to URL MD5 hash in `_load_cover` and `_load_detail_cover` when `info.anilist_id` is `None`. (Good for DeepSeek)
 - [x] **0.4 Extract `anidm/library.py`:** Move `LIBRARY_DIR`, `library_root`, `library_path`, `_season_episode_number`, sidecar read/write, and `scan_library()` out of `animepahe.py` and `gui.py` into one module. Keeps the 3-function single source of truth while decoupling storage layout from `AnimepaheBackend`. (Lead)
 - [x] **0.5 Split `anidm/gui.py` into `anidm/ui/`:** Separate `window.py`, `library_view.py`, `episode_page.py`, `picker_page.py`, `widgets.py` (`ProgressRing`, `SynopsisFading`). Keeps `python3 -m anidm.gui` working as entrypoint. (Lead + DeepSeek)
-- [ ] **0.6 Repo hygiene (ask user first):** Clean up or `.gitignore` untracked `vendor/animepahe-dl/anime.list` and temp download folders; archive or remove superseded migration scripts (`migrate_library.py`, `migrate_grouped.py`, `reseason_grouped.py`) and ad hoc root `test_*.py` scripts.
+- [x] **0.6 Repo hygiene:** Added `vendor/animepahe-dl/anime.list` and temp download dirs to `.gitignore`; removed superseded migration scripts (`migrate_library.py`, `migrate_grouped.py`, `reseason_grouped.py`) and ad hoc root `test_*.py` scripts; added custom SVG icon (`anidm/data/icons/com.saka.anidm.svg`) and refreshed `README.md` + `com.saka.anidm.desktop`.
 
 ---
 
@@ -71,3 +71,13 @@ Goal: Move beyond search-only to browsing anime by genre, popularity, airing sea
 
 - [x] **5.1 AniList home & recommendation queries (`anidm/metadata/anilist.py`):** Single-request batched seasonal/trending/popular query + personalized `recommendations` query seeded from watched/library shows, with 6h atomic disk caching. (DeepSeek)
 - [x] **5.2 Home tab in `AniDmWindow` (`anidm/ui/home_view.py`):** Native GNOME horizontal carousels ("Because You Watched", "New This Season", "Trending Now", "Top Rated") wired into `EpisodePage` with async cover loading and refresh. (Lead)
+
+---
+
+## Phase 6: v1.0 Polish
+
+- [x] **6.1 Stream Continue Watching & Resume:** Track `stream://<anilist_id>/<ep>` entries in `WatchStore` + `MprisMonitor` and resume `ani-cli` streams at saved timestamps across Continue Watching, Home, and `EpisodePage`.
+- [x] **6.2 Interactive Download Queue Popover & Live Per-Card Progress:** Native GNOME `QueuePopover` with per-item cancel/retry, pause/resume/stop/clear, plus live `%` / speed / thumbnail progress on `EpisodePage` cards.
+- [x] **6.3 Per-Season Episode Metadata (AniZip):** Fixed wrong-season AniList `streamingEpisodes` by using AniZip TVDB/AniDB mappings per AniList season ID (with season-guarded AniList fallback).
+- [x] **6.4 Filtered Browse on Search Tab:** Genre, Season, Year, Format, and Sort dropdown filters powered by `AniListClient.browse()` with pagination ("Load More").
+- [x] **6.5 Bookmarks ("Plan to Watch") & New Episode Alerts:** Persistent `BookmarkStore`, Hero + `EpisodePage` toggle buttons, Home + Library Plan to Watch shelves, and batched AniList airing updates (`+N new` badges in Library).

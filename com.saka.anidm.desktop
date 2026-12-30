@@ -1,10 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=Ani-dm
-Comment=Browse and download anime
-Exec=sh -c "cd \\$HOME/Projects/Ani-dm && exec python3 -m anidm.gui"
-Icon=multimedia-video-player
+Comment=Browse, stream, and download anime into a Jellyfin-ready library
+Exec=sh -c "cd /home/saka-p/Projects/anidm && exec python3 -m anidm.gui"
+Icon=com.saka.anidm
 Terminal=false
 Categories=AudioVideo;Video;
-Keywords=anime;download;video;
+Keywords=anime;download;stream;video;jellyfin;anilist;
 StartupNotify=true
+StartupWMClass=com.saka.anidm

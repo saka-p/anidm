@@ -81,6 +81,9 @@ class HomeView(Gtk.Box):
         self.continue_slot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.content_box.append(self.continue_slot)
 
+        self.bookmarks_slot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.content_box.append(self.bookmarks_slot)
+
         self.dynamic_shelves = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=22)
         self.content_box.append(self.dynamic_shelves)
 
@@ -242,6 +245,7 @@ class HomeView(Gtk.Box):
                 self.window.prefetch_image(art, cache_name, h=380)
 
         self.refresh_continue_shelf()
+        self.refresh_bookmarks()
         self._clear_box(self.dynamic_shelves)
 
         season_name, year = current_anime_season()
@@ -353,6 +357,18 @@ class HomeView(Gtk.Box):
         self._hero_cta.connect("clicked", self._on_hero_open)
         cta_row.append(self._hero_cta)
 
+        self._hero_bm_icon = Gtk.Image(icon_name="bookmark-new-symbolic")
+        self._hero_bm_lbl = Gtk.Label(label="Plan to Watch")
+        bm_inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        bm_inner.append(self._hero_bm_icon)
+        bm_inner.append(self._hero_bm_lbl)
+        self._hero_bm_btn = Gtk.Button()
+        self._hero_bm_btn.set_child(bm_inner)
+        self._hero_bm_btn.add_css_class("pill")
+        self._hero_bm_btn.add_css_class("bookmark-btn")
+        self._hero_bm_btn.connect("clicked", self._on_hero_bookmark)
+        cta_row.append(self._hero_bm_btn)
+
         refresh_btn = Gtk.Button(icon_name="view-refresh-symbolic")
         refresh_btn.add_css_class("circular")
         refresh_btn.add_css_class("hero-nav-btn")
@@ -453,6 +469,37 @@ class HomeView(Gtk.Box):
         art_url = getattr(info, "banner_url", None) or info.cover_url_large or info.cover_url
         if art_url:
             self.window._load_banner_url(art_url, self._hero_picture)
+        self._sync_hero_bookmark()
+
+    def _sync_hero_bookmark(self):
+        if not self._hero_items or not hasattr(self, "_hero_bm_btn"):
+            return
+        info = self._hero_items[self._hero_index]
+        saved = self.window.bookmarks.is_bookmarked(info.anilist_id)
+        if saved:
+            self._hero_bm_icon.set_from_icon_name("user-bookmarks-symbolic")
+            self._hero_bm_lbl.set_label("Bookmarked")
+            self._hero_bm_btn.add_css_class("bookmark-btn-active")
+        else:
+            self._hero_bm_icon.set_from_icon_name("bookmark-new-symbolic")
+            self._hero_bm_lbl.set_label("Plan to Watch")
+            self._hero_bm_btn.remove_css_class("bookmark-btn-active")
+
+    def _on_hero_bookmark(self, _btn):
+        if self._hero_items:
+            self.window.toggle_bookmark(self._hero_items[self._hero_index])
+
+    def refresh_bookmarks(self):
+        self._sync_hero_bookmark()
+        self._clear_box(self.bookmarks_slot)
+        items = self.window.bookmarks.all_items()
+        if not items:
+            self.bookmarks_slot.set_visible(False)
+            return
+        self.bookmarks_slot.append(
+            self._build_shelf("Plan to Watch", "Saved for later", items, ranked=False)
+        )
+        self.bookmarks_slot.set_visible(True)
 
     def _start_hero_timer(self):
         self.stop_timers()

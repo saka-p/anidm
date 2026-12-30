@@ -14,6 +14,7 @@ Shared engineering guide for AI agents maintaining `anidm` (GTK4/libadwaita anim
 - `anidm/ui/`: GTK4/Adw UI package (`window.py`, `home_view.py`, `continue_view.py`, `library_view.py`, `episode_page.py`, `picker_page.py`, `queue_popover.py`, `preferences.py`, `widgets.py`).
 - `anidm/config.py`: Atomic JSON app settings (`~/.config/ani-dm/config.json`) for library dir, layout (`jellyfin` | `flat`), audio default, player mode/command, and delete confirmation.
 - `anidm/library.py`: Single source of truth for library paths (`library_root`, `library_path`, `season_episode_number`), `.anidm.json` sidecar read/write, and read-only `scan_library()` (supports both `jellyfin` and `flat` layouts).
+- `anidm/bookmarks.py`: Thread-safe atomic JSON store (`~/.local/share/ani-dm/bookmarks.json`) for "Plan to Watch" bookmarked `AnimeInfo` entries.
 - `anidm/watch_state.py`: Thread-safe JSON store (`~/.local/share/ani-dm/watch_state.json`) tracking per-file and `stream://<anilist_id>/<ep>` playback position, duration, optional stream metadata, and watched state (>= 90%).
 - `anidm/mpris.py`: Background session D-Bus MPRIS2 monitor (`org.mpris.MediaPlayer2.*`) updating `WatchStore` for files inside the library directory and active registered `ani-cli` streams.
 - `anidm/synopsis_fading.py`: Custom GTK widget for fading/expanding synopsis text.
@@ -23,13 +24,13 @@ Shared engineering guide for AI agents maintaining `anidm` (GTK4/libadwaita anim
 - `anidm/downloads.py`: `DownloadManager` threaded worker queue, pause/resume/stop (SIGTERM process group), progress updates, error draining.
 - `anidm/catalog.py`: Local animepahe catalog cache (`~/.cache/ani-dm/catalog.json`, 24h TTL) for fast, cookie-free search.
 - `anidm/meta.py`: Indexes baked `anidm/data/metadata.json` by session slug and normalized title (`_norm` intentionally keeps `?`), plus `get_by_tmdb_season()`.
-- `anidm/metadata/anilist.py`: Live AniList GraphQL client and `AnimeInfo` dataclass.
+- `anidm/metadata/anilist.py`: Live AniList GraphQL client (`search`, `browse`, `get_home_feeds`, `get_extra_home_feeds`, `get_recommendations_for`, `get_relations`, `check_airing_updates`, `resolve_info`) plus AniZip per-season episode metadata (`get_episode_metadata`).
 - `anidm/clearance.py`: FlareSolverr client (`localhost:8191/v1`) and 2h `cf_clearance` cache (`~/.cache/ani-dm/clearance.json`).
 - `anidm/flaresolverr.py`: Podman lifecycle for the `flaresolverr` container (`--network=host`).
 - `vendor/animepahe-dl/animepahe-dl.sh`: Patched KevCui downloader (uses `cf_curl.py`, slug fallback when missing from `anime.list`, emits `ANIDM <pct>|<speed>|<eta>` progress lines).
 - `vendor/animepahe-dl/cf_curl.py`: `curl_cffi`-backed curl shim (`impersonate="chrome"`).
 - `map_tmdb.py`: Bakes Fribb/TMDB grouping (`tmdb_id`, `season`, `base_title`, `ep_base`) into `anidm/data/metadata.json`.
-- `remigrate.py`: Current all-in-one library migration tool (supersedes `migrate_library.py`, `migrate_grouped.py`, `reseason_grouped.py`).
+- `remigrate.py`: All-in-one library migration tool.
 
 ## Non-Negotiable Invariants
 

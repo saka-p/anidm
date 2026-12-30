@@ -29,6 +29,32 @@ TITLE_CACHE_PATH = Path.home() / ".cache" / "ani-dm" / "anilist_titles.json"
 TITLE_CACHE_MAX_AGE = 14 * 24 * 3600
 TITLE_MISS_MAX_AGE = 24 * 3600
 EXTRA_HOME_FEEDS = ("upcoming", "movies", "action", "comedy", "fantasy")
+BROWSE_GENRES = (
+    "Action",
+    "Adventure",
+    "Comedy",
+    "Drama",
+    "Fantasy",
+    "Horror",
+    "Mecha",
+    "Mystery",
+    "Psychological",
+    "Romance",
+    "Sci-Fi",
+    "Slice of Life",
+    "Sports",
+    "Supernatural",
+    "Thriller",
+)
+BROWSE_FORMATS = ("TV", "MOVIE", "OVA", "ONA", "SPECIAL")
+BROWSE_SORTS = (
+    "POPULARITY_DESC",
+    "SCORE_DESC",
+    "TRENDING_DESC",
+    "START_DATE_DESC",
+)
+AIRING_CACHE_PATH = Path.home() / ".cache" / "ani-dm" / "airing_status.json"
+AIRING_CACHE_MAX_AGE = 30 * 60
 
 _HOME_MEDIA_FIELDS = """
       id
@@ -92,6 +118,51 @@ query ($nextSeason: MediaSeason, $nextYear: Int) {{
     }}
   }}
 }}
+"""
+
+BROWSE_QUERY = f"""
+query (
+  $page: Int,
+  $perPage: Int,
+  $search: String,
+  $genre: String,
+  $season: MediaSeason,
+  $seasonYear: Int,
+  $format: MediaFormat,
+  $sort: [MediaSort]
+) {{
+  Page(page: $page, perPage: $perPage) {{
+    pageInfo {{ hasNextPage }}
+    media(
+      type: ANIME,
+      search: $search,
+      genre: $genre,
+      season: $season,
+      seasonYear: $seasonYear,
+      format: $format,
+      sort: $sort,
+      isAdult: false
+    ) {{
+{_HOME_MEDIA_FIELDS}
+    }}
+  }}
+}}
+"""
+
+AIRING_QUERY = """
+query ($ids: [Int]) {
+  Page(page: 1, perPage: 50) {
+    media(id_in: $ids, type: ANIME) {
+      id
+      status
+      episodes
+      nextAiringEpisode {
+        episode
+        airingAt
+      }
+    }
+  }
+}
 """
 
 RECOMMENDATIONS_QUERY = """
@@ -249,6 +320,16 @@ class AnimeInfo:
 
 
 @dataclass
+class AiringStatus:
+    anilist_id: int
+    status: str
+    total_episodes: int | None = None
+    next_episode: int | None = None
+    next_airing_at: int | None = None
+    aired_episodes: int | None = None
+
+
+@dataclass
 class RelationItem:
     relation_type: str
     info: AnimeInfo
@@ -396,6 +477,193 @@ class AniListClient:
                 banner_url=m.get("bannerImage"),
             ))
         return results
+
+    def browse(
+        self,
+        *,
+        search=None,
+        genre=None,
+        season=None,
+        year=None,
+        fmt=None,
+        sort="POPULARITY_DESC",
+        page=1,
+        per_page=24,
+    ):
+        variables = {
+            "page": int(page),
+            "perPage": int(per_page),
+        }
+        if isinstance(search, str) and search.strip():
+            variables["search"] = search.strip()
+        if isinstance(genre, str) and genre.strip():
+            variables["genre"] = genre.strip()
+        if isinstance(season, str) and season.strip():
+            variables["season"] = season.strip()
+        if year is not None:
+            variables["seasonYear"] = int(year)
+        if isinstance(fmt, str) and fmt.strip():
+            variables["format"] = fmt.strip()
+
+        if isinstance(sort, str) and sort in BROWSE_SORTS:
+            variables["sort"] = [sort]
+        elif isinstance(sort, (list, tuple)):
+            valid_sorts = [item for item in sort if item in BROWSE_SORTS]
+            variables["sort"] = valid_sorts or ["POPULARITY_DESC"]
+        else:
+            variables["sort"] = ["POPULARITY_DESC"]
+
+        resp = requests.post(
+            API_URL,
+            json={"query": BROWSE_QUERY, "variables": variables},
+            impersonate="chrome",
+            timeout=15,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+
+        page_data = (data.get("data") or {}).get("Page") or {}
+        media_list = page_data.get("media") or []
+        items = [
+            _node_to_anime_info(m)
+            for m in media_list
+            if m and m.get("id") is not None
+        ]
+        has_next_page = bool(
+            (page_data.get("pageInfo") or {}).get("hasNextPage", False)
+        )
+        return items, has_next_page
+
+    def check_airing_updates(
+        self,
+        anilist_ids,
+        cache_path=AIRING_CACHE_PATH,
+        force_refresh=False,
+    ):
+        clean_ids = set()
+        for value in anilist_ids or []:
+            try:
+                aid = int(value)
+            except (TypeError, ValueError):
+                continue
+            if aid > 0:
+                clean_ids.add(aid)
+        clean_ids = sorted(clean_ids)[:50]
+        if not clean_ids:
+            return {}
+
+        if not force_refresh:
+            cached = self._load_airing_cache(cache_path, clean_ids)
+            if cached is not None:
+                return cached
+
+        resp = requests.post(
+            API_URL,
+            json={"query": AIRING_QUERY, "variables": {"ids": clean_ids}},
+            impersonate="chrome",
+            timeout=15,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+
+        media_list = (
+            ((data.get("data") or {}).get("Page") or {}).get("media") or []
+        )
+        result = {}
+        for media in media_list:
+            if not isinstance(media, dict):
+                continue
+            raw_id = media.get("id")
+            try:
+                aid = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            if aid <= 0:
+                continue
+            status = media.get("status")
+            if not isinstance(status, str):
+                status = ""
+
+            raw_episodes = media.get("episodes")
+            total_episodes = None
+            if raw_episodes is not None and not isinstance(raw_episodes, bool):
+                try:
+                    total_episodes = int(raw_episodes)
+                except (TypeError, ValueError):
+                    total_episodes = None
+                if total_episodes is not None and total_episodes <= 0:
+                    total_episodes = None
+
+            next_airing = media.get("nextAiringEpisode")
+            if not isinstance(next_airing, dict):
+                next_airing = {}
+            raw_next_ep = next_airing.get("episode")
+            next_episode = None
+            if (
+                isinstance(raw_next_ep, int)
+                and not isinstance(raw_next_ep, bool)
+                and raw_next_ep >= 1
+            ):
+                next_episode = raw_next_ep
+            raw_airing_at = next_airing.get("airingAt")
+            next_airing_at = None
+            if raw_airing_at is not None and not isinstance(raw_airing_at, bool):
+                try:
+                    next_airing_at = int(raw_airing_at)
+                except (TypeError, ValueError):
+                    next_airing_at = None
+
+            if next_episode is not None:
+                aired_episodes = next_episode - 1
+            elif status == "FINISHED" and total_episodes:
+                aired_episodes = total_episodes
+            else:
+                aired_episodes = None
+
+            result[aid] = AiringStatus(
+                anilist_id=aid,
+                status=status,
+                total_episodes=total_episodes,
+                next_episode=next_episode,
+                next_airing_at=next_airing_at,
+                aired_episodes=aired_episodes,
+            )
+
+        self._save_airing_cache(cache_path, clean_ids, result)
+        return result
+
+    def _load_airing_cache(self, cache_path, ids):
+        try:
+            data = json.loads(Path(cache_path).read_text())
+            saved = float(data["saved"])
+            if time.time() - saved >= AIRING_CACHE_MAX_AGE:
+                return None
+            if data.get("ids") != ids:
+                return None
+            items = data.get("items")
+            if not isinstance(items, dict):
+                return None
+            result = {}
+            for key, entry in items.items():
+                status = AiringStatus(**entry)
+                result[int(key)] = status
+            return result
+        except Exception:
+            return None
+
+    def _save_airing_cache(self, cache_path, ids, result):
+        try:
+            payload = {
+                "saved": time.time(),
+                "ids": ids,
+                "items": {
+                    str(aid): asdict(status)
+                    for aid, status in result.items()
+                },
+            }
+            _atomic_write_json(cache_path, payload)
+        except Exception:
+            pass
 
     def get_relations(self, anilist_id, cache_dir=RELATIONS_CACHE_DIR):
         if not anilist_id:

@@ -172,6 +172,19 @@ class EpisodePage(Adw.NavigationPage):
         self.primary_play_btn.connect("clicked", self._on_primary_play)
         hero_actions.append(self.primary_play_btn)
 
+        self._bookmark_icon = Gtk.Image(icon_name="bookmark-new-symbolic")
+        self._bookmark_lbl = Gtk.Label(label="Plan to Watch")
+        bm_inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        bm_inner.append(self._bookmark_icon)
+        bm_inner.append(self._bookmark_lbl)
+        self.bookmark_btn = Gtk.Button()
+        self.bookmark_btn.set_child(bm_inner)
+        self.bookmark_btn.add_css_class("pill")
+        self.bookmark_btn.add_css_class("bookmark-btn")
+        self.bookmark_btn.connect("clicked", self._on_toggle_bookmark)
+        hero_actions.append(self.bookmark_btn)
+        self._sync_bookmark_btn()
+
         self.match_label = Gtk.Label()
         self.match_label.add_css_class("detail-sub")
         self.match_label.add_css_class("caption")
@@ -305,6 +318,26 @@ class EpisodePage(Adw.NavigationPage):
         if not info.cover_url or not info.description or not getattr(info, "banner_url", None):
             threading.Thread(target=self._enrich_from_anilist, daemon=True).start()
 
+    def _sync_bookmark_btn(self):
+        aid = getattr(self.info, "anilist_id", None)
+        if not aid:
+            self.bookmark_btn.set_visible(False)
+            return
+        self.bookmark_btn.set_visible(True)
+        saved = self.window.bookmarks.is_bookmarked(aid)
+        if saved:
+            self._bookmark_icon.set_from_icon_name("user-bookmarks-symbolic")
+            self._bookmark_lbl.set_label("Bookmarked")
+            self.bookmark_btn.add_css_class("bookmark-btn-active")
+        else:
+            self._bookmark_icon.set_from_icon_name("bookmark-new-symbolic")
+            self._bookmark_lbl.set_label("Plan to Watch")
+            self.bookmark_btn.remove_css_class("bookmark-btn-active")
+
+    def _on_toggle_bookmark(self, _btn):
+        self.window.toggle_bookmark(self.info)
+        self._sync_bookmark_btn()
+
     def _load_detail_images(self):
         cover_url = self.info.cover_url_large or self.info.cover_url
         if cover_url:
@@ -340,6 +373,7 @@ class EpisodePage(Adw.NavigationPage):
             if not getattr(self.info, "banner_url", None) and resolved.banner_url:
                 self.info.banner_url = resolved.banner_url
             self._load_detail_images()
+            self._sync_bookmark_btn()
             if not self.info.description and resolved.description:
                 self.info.description = resolved.description
                 self.synopsis.set_markup(self._clean_summary(resolved.description))

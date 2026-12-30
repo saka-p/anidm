@@ -7,6 +7,13 @@ from pathlib import Path
 from unittest import mock
 
 from anidm.metadata.anilist import (
+    AIRING_CACHE_MAX_AGE,
+    AIRING_CACHE_PATH,
+    AIRING_QUERY,
+    BROWSE_FORMATS,
+    BROWSE_GENRES,
+    BROWSE_QUERY,
+    BROWSE_SORTS,
     EXTRA_HOME_FEEDS,
     HOME_CACHE_MAX_AGE,
     HOME_CACHE_PATH,
@@ -15,6 +22,7 @@ from anidm.metadata.anilist import (
     HOME_QUERY,
     HOME_RECS_CACHE_PATH,
     RECOMMENDATIONS_QUERY,
+    AiringStatus,
     AniListClient,
     AnimeInfo,
     current_anime_season,
@@ -717,6 +725,338 @@ class ExtraHomeAndResolveTests(unittest.TestCase):
             ):
                 rejected = client.get_episode_metadata(21202, cache_dir=cache_dir)
                 self.assertEqual(rejected, {})
+
+
+class BrowseTests(unittest.TestCase):
+    def setUp(self):
+        self.client = AniListClient()
+
+    def _payload(self, has_next=False):
+        return {
+            "data": {
+                "Page": {
+                    "pageInfo": {"hasNextPage": has_next},
+                    "media": [
+                        make_media(101, "Browse One", "Browse One EN"),
+                        make_media(102, "Browse Two", None, fmt="MOVIE"),
+                    ],
+                }
+            }
+        }
+
+    def test_browse_constants_and_query_shape(self):
+        self.assertIn("Action", BROWSE_GENRES)
+        self.assertEqual(BROWSE_FORMATS, ("TV", "MOVIE", "OVA", "ONA", "SPECIAL"))
+        self.assertEqual(
+            BROWSE_SORTS,
+            ("POPULARITY_DESC", "SCORE_DESC", "TRENDING_DESC", "START_DATE_DESC"),
+        )
+        self.assertEqual(
+            AIRING_CACHE_PATH,
+            Path.home() / ".cache" / "ani-dm" / "airing_status.json",
+        )
+        self.assertEqual(AIRING_CACHE_MAX_AGE, 30 * 60)
+        self.assertIn("pageInfo { hasNextPage }", BROWSE_QUERY)
+        self.assertIn("$search: String", BROWSE_QUERY)
+        self.assertIn("$genre: String", BROWSE_QUERY)
+        self.assertIn("$season: MediaSeason", BROWSE_QUERY)
+        self.assertIn("$seasonYear: Int", BROWSE_QUERY)
+        self.assertIn("$format: MediaFormat", BROWSE_QUERY)
+        self.assertIn("$sort: [MediaSort]", BROWSE_QUERY)
+        self.assertIn("media(id_in: $ids, type: ANIME)", AIRING_QUERY)
+        self.assertIn("perPage: 50", AIRING_QUERY)
+        self.assertIn("nextAiringEpisode", AIRING_QUERY)
+
+    def test_browse_sends_filters_and_parses_page_info(self):
+        with mock.patch(
+            "anidm.metadata.anilist.requests.post",
+            return_value=FakeResponse(self._payload(has_next=True)),
+        ) as post:
+            items, has_next = self.client.browse(
+                search="  Frieren  ",
+                genre="Fantasy",
+                season="FALL",
+                year=2023,
+                fmt="TV",
+                sort="SCORE_DESC",
+                page=2,
+                per_page=12,
+            )
+
+        post.assert_called_once()
+        args, kwargs = post.call_args
+        self.assertEqual(args[0], "https://graphql.anilist.co")
+        self.assertEqual(kwargs["json"]["query"], BROWSE_QUERY)
+        self.assertEqual(
+            kwargs["json"]["variables"],
+            {
+                "page": 2,
+                "perPage": 12,
+                "search": "Frieren",
+                "genre": "Fantasy",
+                "season": "FALL",
+                "seasonYear": 2023,
+                "format": "TV",
+                "sort": ["SCORE_DESC"],
+            },
+        )
+        self.assertEqual(kwargs["impersonate"], "chrome")
+        self.assertEqual(kwargs["timeout"], 15)
+        self.assertTrue(has_next)
+        self.assertEqual([i.anilist_id for i in items], [101, 102])
+        self.assertTrue(all(isinstance(i, AnimeInfo) for i in items))
+        self.assertEqual(items[0].title, "Browse One EN")
+        self.assertEqual(items[1].format, "MOVIE")
+
+    def test_browse_omits_none_and_empty_filters(self):
+        with mock.patch(
+            "anidm.metadata.anilist.requests.post",
+            return_value=FakeResponse(self._payload(has_next=False)),
+        ) as post:
+            items, has_next = self.client.browse(
+                search="   ",
+                genre=None,
+                season="",
+                year=None,
+                fmt="  ",
+            )
+
+        variables = post.call_args[1]["json"]["variables"]
+        self.assertEqual(
+            variables,
+            {
+                "page": 1,
+                "perPage": 24,
+                "sort": ["POPULARITY_DESC"],
+            },
+        )
+        for key in ("search", "genre", "season", "seasonYear", "format"):
+            self.assertNotIn(key, variables)
+        self.assertFalse(has_next)
+        self.assertEqual([i.anilist_id for i in items], [101, 102])
+
+    def test_browse_invalid_sort_falls_back_to_popularity(self):
+        with mock.patch(
+            "anidm.metadata.anilist.requests.post",
+            return_value=FakeResponse(self._payload()),
+        ) as post:
+            self.client.browse(sort="NOT_A_SORT")
+        self.assertEqual(
+            post.call_args[1]["json"]["variables"]["sort"],
+            ["POPULARITY_DESC"],
+        )
+
+    def test_browse_returns_empty_when_no_media(self):
+        payload = {"data": {"Page": {"pageInfo": {}, "media": []}}}
+        with mock.patch(
+            "anidm.metadata.anilist.requests.post",
+            return_value=FakeResponse(payload),
+        ):
+            items, has_next = self.client.browse()
+        self.assertEqual(items, [])
+        self.assertFalse(has_next)
+
+
+class CheckAiringUpdatesTests(unittest.TestCase):
+    def setUp(self):
+        self.client = AniListClient()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cache_path = Path(self.tmp.name) / "airing_status.json"
+
+    def _payload(self, media):
+        return {"data": {"Page": {"media": media}}}
+
+    def _releasing_payload(self):
+        return self._payload([
+            {
+                "id": 1,
+                "status": "RELEASING",
+                "episodes": 12,
+                "nextAiringEpisode": {"episode": 5, "airingAt": 1700000000},
+            },
+            {
+                "id": 2,
+                "status": "FINISHED",
+                "episodes": 24,
+                "nextAiringEpisode": None,
+            },
+            {
+                "id": 3,
+                "status": "NOT_YET_RELEASED",
+                "episodes": 13,
+                "nextAiringEpisode": {"episode": 1, "airingAt": 1700001000},
+            },
+        ])
+
+    def test_empty_ids_skip_network_and_cache(self):
+        with mock.patch("anidm.metadata.anilist.requests.post") as post:
+            self.assertEqual(
+                self.client.check_airing_updates(
+                    [], cache_path=self.cache_path
+                ),
+                {},
+            )
+            self.assertEqual(
+                self.client.check_airing_updates(
+                    [None, "bad", 0, -5], cache_path=self.cache_path
+                ),
+                {},
+            )
+            post.assert_not_called()
+        self.assertFalse(self.cache_path.exists())
+
+    def test_releasing_and_finished_parsing(self):
+        with mock.patch(
+            "anidm.metadata.anilist.requests.post",
+            return_value=FakeResponse(self._releasing_payload()),
+        ) as post:
+            result = self.client.check_airing_updates(
+                [3, 1, 2, 1], cache_path=self.cache_path
+            )
+
+        post.assert_called_once()
+        args, kwargs = post.call_args
+        self.assertEqual(args[0], "https://graphql.anilist.co")
+        self.assertEqual(kwargs["json"]["query"], AIRING_QUERY)
+        self.assertEqual(kwargs["json"]["variables"], {"ids": [1, 2, 3]})
+        self.assertEqual(kwargs["impersonate"], "chrome")
+        self.assertEqual(kwargs["timeout"], 15)
+
+        self.assertEqual(set(result.keys()), {1, 2, 3})
+        self.assertTrue(all(isinstance(v, AiringStatus) for v in result.values()))
+
+        releasing = result[1]
+        self.assertEqual(releasing.status, "RELEASING")
+        self.assertEqual(releasing.total_episodes, 12)
+        self.assertEqual(releasing.next_episode, 5)
+        self.assertEqual(releasing.next_airing_at, 1700000000)
+        self.assertEqual(releasing.aired_episodes, 4)
+
+        finished = result[2]
+        self.assertEqual(finished.status, "FINISHED")
+        self.assertEqual(finished.total_episodes, 24)
+        self.assertIsNone(finished.next_episode)
+        self.assertIsNone(finished.next_airing_at)
+        self.assertEqual(finished.aired_episodes, 24)
+
+        upcoming = result[3]
+        self.assertEqual(upcoming.next_episode, 1)
+        self.assertEqual(upcoming.aired_episodes, 0)
+
+    def test_unknown_aired_episodes_is_none(self):
+        payload = self._payload([
+            {
+                "id": 9,
+                "status": "NOT_YET_RELEASED",
+                "episodes": 12,
+                "nextAiringEpisode": None,
+            },
+        ])
+        with mock.patch(
+            "anidm.metadata.anilist.requests.post",
+            return_value=FakeResponse(payload),
+        ):
+            result = self.client.check_airing_updates(
+                [9], cache_path=self.cache_path
+            )
+        self.assertIsNone(result[9].aired_episodes)
+        self.assertIsNone(result[9].next_episode)
+
+    def test_limits_to_50_sorted_ids(self):
+        payload = self._payload([])
+        with mock.patch(
+            "anidm.metadata.anilist.requests.post",
+            return_value=FakeResponse(payload),
+        ) as post:
+            self.client.check_airing_updates(
+                range(1, 61), cache_path=self.cache_path
+            )
+        self.assertEqual(
+            post.call_args[1]["json"]["variables"]["ids"],
+            list(range(1, 51)),
+        )
+
+    def test_cache_hit_skips_network(self):
+        response = FakeResponse(self._releasing_payload())
+        with mock.patch(
+            "anidm.metadata.anilist.requests.post",
+            return_value=response,
+        ) as post:
+            first = self.client.check_airing_updates(
+                [1, 2, 3], cache_path=self.cache_path
+            )
+            second = self.client.check_airing_updates(
+                [3, 2, 1, 2], cache_path=self.cache_path
+            )
+
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(first, second)
+        self.assertEqual(
+            sorted(p.name for p in self.cache_path.parent.iterdir()),
+            ["airing_status.json"],
+        )
+        saved = json.loads(self.cache_path.read_text())
+        self.assertEqual(saved["ids"], [1, 2, 3])
+        self.assertEqual(saved["items"]["1"]["aired_episodes"], 4)
+
+    def test_id_change_invalidates_cache(self):
+        with mock.patch(
+            "anidm.metadata.anilist.requests.post",
+            return_value=FakeResponse(self._releasing_payload()),
+        ) as post:
+            self.client.check_airing_updates([1, 2], cache_path=self.cache_path)
+            self.client.check_airing_updates(
+                [1, 3], cache_path=self.cache_path
+            )
+
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(
+            post.call_args_list[1][1]["json"]["variables"],
+            {"ids": [1, 3]},
+        )
+        saved = json.loads(self.cache_path.read_text())
+        self.assertEqual(saved["ids"], [1, 3])
+
+    def test_force_refresh_bypasses_cache(self):
+        with mock.patch(
+            "anidm.metadata.anilist.requests.post",
+            return_value=FakeResponse(self._releasing_payload()),
+        ) as post:
+            self.client.check_airing_updates([1], cache_path=self.cache_path)
+            self.client.check_airing_updates(
+                [1], cache_path=self.cache_path, force_refresh=True
+            )
+
+        self.assertEqual(post.call_count, 2)
+
+    def test_expired_and_corrupt_cache_refetches(self):
+        self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+        self.cache_path.write_text(json.dumps({
+            "saved": time.time() - AIRING_CACHE_MAX_AGE - 10,
+            "ids": [1],
+            "items": {},
+        }))
+        with mock.patch(
+            "anidm.metadata.anilist.requests.post",
+            return_value=FakeResponse(self._releasing_payload()),
+        ) as post:
+            result = self.client.check_airing_updates(
+                [1], cache_path=self.cache_path
+            )
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(result[1].aired_episodes, 4)
+
+        self.cache_path.write_text("{broken")
+        with mock.patch(
+            "anidm.metadata.anilist.requests.post",
+            return_value=FakeResponse(self._releasing_payload()),
+        ) as post:
+            result = self.client.check_airing_updates(
+                [1], cache_path=self.cache_path
+            )
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(result[1].status, "RELEASING")
 
 
 if __name__ == "__main__":

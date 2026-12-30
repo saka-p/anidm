@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1e2942"/>
+      <stop offset="55%" stop-color="#151c2e"/>
+      <stop offset="100%" stop-color="#0f1422"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#62a0ea"/>
+      <stop offset="55%" stop-color="#3584e4"/>
+      <stop offset="100%" stop-color="#1c71d8"/>
+    </linearGradient>
+    <linearGradient id="glow" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#99c1f1" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#3584e4" stop-opacity="0.0"/>
+    </linearGradient>
+    <linearGradient id="badge" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#57e389"/>
+      <stop offset="100%" stop-color="#2ec27e"/>
+    </linearGradient>
+  </defs>
+
+  <!-- GNOME HIG rounded app tile -->
+  <rect x="8" y="10" width="112" height="110" rx="26" fill="#090d16" opacity="0.45"/>
+  <rect x="8" y="8" width="112" height="108" rx="26" fill="url(#bg)" stroke="#ffffff" stroke-opacity="0.12" stroke-width="1.5"/>
+
+  <!-- Subtle diagonal ambient sheen -->
+  <path d="M 34 8 L 94 8 C 108.4 8 120 19.6 120 34 L 120 56 C 86 42 52 50 8 76 L 8 34 C 8 19.6 19.6 8 34 8 Z" fill="url(#glow)"/>
+
+  <!-- Cinema frame ring -->
+  <circle cx="60" cy="58" r="33" fill="url(#accent)"/>
+  <circle cx="60" cy="58" r="33" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+
+  <!-- Play triangle -->
+  <path d="M 51 42.5 C 51 40.3 53.4 39.0 55.2 40.1 L 76.2 55.6 C 77.8 56.8 77.8 59.2 76.2 60.4 L 55.2 75.9 C 53.4 77.0 51 75.7 51 73.5 Z" fill="#ffffff"/>
+
+  <!-- Download badge bottom-right -->
+  <circle cx="94" cy="90" r="19" fill="#131929"/>
+  <circle cx="94" cy="90" r="16" fill="url(#badge)"/>
+  <path d="M 94 81 L 94 95 M 88 90.5 L 94 96.5 L 100 90.5 M 87.5 100 L 100.5 100" fill="none" stroke="#0d1522" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
