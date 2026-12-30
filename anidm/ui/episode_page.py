@@ -376,8 +376,19 @@ class EpisodePage(Adw.NavigationPage):
         m = self._ep_meta.get(num)
         if m is not None:
             return m
-        # Handle absolute numbering (e.g. animepahe eps 39..50 mapped to 1..12)
-        base_min = self.window.backend._entry_min.get(self.anime.title) if self.anime else None
+        # Handle absolute numbering (e.g. eps 39..50 mapped to season 1..12)
+        entry_min = getattr(self.window.backend, "_entry_min", None)
+        base_min = entry_min.get(self.anime.title) if (entry_min and self.anime) else None
+        if base_min is None:
+            nums = []
+            for r in self._rows():
+                try:
+                    n = int(r._episode.number)
+                    if n >= 1:
+                        nums.append(n)
+                except (TypeError, ValueError):
+                    pass
+            base_min = min(nums) if nums else None
         if base_min is not None and base_min > 1:
             return self._ep_meta.get(num - base_min + 1)
         return None

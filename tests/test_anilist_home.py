@@ -599,11 +599,69 @@ class ExtraHomeAndResolveTests(unittest.TestCase):
                 self.assertIsNone(client.resolve_info("Unknown Show XYZ", cache_path=cache_path))
                 self.assertEqual(search_miss.call_count, 1)
 
-    def test_get_episode_metadata_parsing_and_cache(self):
+    def test_get_episode_metadata_prefers_anizip_and_caches(self):
         client = AniListClient()
-        payload = {
+        anizip_payload = {
+            "episodes": {
+                "1": {
+                    "title": {"en": "This Self-Proclaimed Goddess!"},
+                    "image": "https://tvdb.example/s1e1.jpg",
+                },
+                "2": {
+                    "title": {"en": "God`s Blessing!"},
+                    "image": "https://tvdb.example/s1e2.jpg",
+                },
+                "S1": {
+                    "title": {"en": "OVA Special"},
+                    "image": "https://tvdb.example/ova.jpg",
+                },
+            }
+        }
+
+        class FakeGetResp:
+            status_code = 200
+
+            def json(self):
+                return anizip_payload
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "ep_meta"
+            # Pre-seed a stale v1 cache file (without version=2) to verify invalidation
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            (cache_dir / "21202.json").write_text(
+                json.dumps(
+                    {
+                        "saved": time.time(),
+                        "episodes": {
+                            "1": {"number": 1, "title": "Wrong Season 3 Title", "thumbnail": None}
+                        },
+                    }
+                )
+            )
+            with mock.patch(
+                "anidm.metadata.anilist.requests.get",
+                return_value=FakeGetResp(),
+            ) as get, mock.patch(
+                "anidm.metadata.anilist.requests.post",
+            ) as post:
+                eps = client.get_episode_metadata(21202, cache_dir=cache_dir)
+                self.assertEqual(sorted(eps.keys()), [1, 2])
+                self.assertEqual(eps[1].title, "This Self-Proclaimed Goddess!")
+                self.assertEqual(eps[1].thumbnail, "https://tvdb.example/s1e1.jpg")
+                self.assertEqual(eps[2].title, "God's Blessing!")
+                self.assertEqual(get.call_count, 1)
+                self.assertEqual(post.call_count, 0)
+
+                eps2 = client.get_episode_metadata(21202, cache_dir=cache_dir)
+                self.assertEqual(eps2[1].title, "This Self-Proclaimed Goddess!")
+                self.assertEqual(get.call_count, 1)
+
+    def test_get_episode_metadata_anilist_fallback_and_wrong_season_guard(self):
+        client = AniListClient()
+        good_payload = {
             "data": {
                 "Media": {
+                    "episodes": 12,
                     "streamingEpisodes": [
                         {
                             "title": "Episode 1 - Sleepless Princess of the Castle",
@@ -613,25 +671,52 @@ class ExtraHomeAndResolveTests(unittest.TestCase):
                             "title": "Episode 2 - Furious Fluff",
                             "thumbnail": "https://img.example/ep2.jpg",
                         },
-                    ]
+                    ],
                 }
             }
         }
+        wrong_season_payload = {
+            "data": {
+                "Media": {
+                    "episodes": 10,
+                    "streamingEpisodes": [
+                        {"title": "OVA Special", "thumbnail": "https://img.example/ova.jpg"},
+                        {"title": "Episode 11 - Season 3 Finale", "thumbnail": "https://img.example/s3e11.jpg"},
+                        {"title": "Episode 1 - Season 3 Opener", "thumbnail": "https://img.example/s3e1.jpg"},
+                    ],
+                }
+            }
+        }
+
+        class EmptyGetResp:
+            status_code = 404
+
+            def json(self):
+                return {}
+
         with tempfile.TemporaryDirectory() as tmp:
             cache_dir = Path(tmp) / "ep_meta"
             with mock.patch(
+                "anidm.metadata.anilist.requests.get",
+                return_value=EmptyGetResp(),
+            ), mock.patch(
                 "anidm.metadata.anilist.requests.post",
-                return_value=FakeResponse(payload),
+                return_value=FakeResponse(good_payload),
             ) as post:
                 eps = client.get_episode_metadata(111428, cache_dir=cache_dir)
                 self.assertEqual(eps[1].title, "Sleepless Princess of the Castle")
                 self.assertEqual(eps[1].thumbnail, "https://img.example/ep1.jpg")
-                self.assertEqual(eps[2].title, "Furious Fluff")
                 self.assertEqual(post.call_count, 1)
 
-                eps2 = client.get_episode_metadata(111428, cache_dir=cache_dir)
-                self.assertEqual(eps2[1].title, "Sleepless Princess of the Castle")
-                self.assertEqual(post.call_count, 1)
+            with mock.patch(
+                "anidm.metadata.anilist.requests.get",
+                return_value=EmptyGetResp(),
+            ), mock.patch(
+                "anidm.metadata.anilist.requests.post",
+                return_value=FakeResponse(wrong_season_payload),
+            ):
+                rejected = client.get_episode_metadata(21202, cache_dir=cache_dir)
+                self.assertEqual(rejected, {})
 
 
 if __name__ == "__main__":
