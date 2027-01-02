@@ -128,6 +128,31 @@ class TestAniCliBackend(unittest.TestCase):
         )
         self.assertIn("--start-time=310", vlc_resume)
 
+        mpv_skip = build_stream_command(
+            info,
+            which_fn=lambda name: "/usr/bin/mpv" if name == "mpv" else None,
+            skip_mode="auto",
+            skip_intro=(30.0, 120.0),
+            skip_outro=(1300.0, 1390.0),
+        )
+        self.assertTrue(any("anidm_skip.lua" in a for a in mpv_skip))
+        self.assertTrue(
+            any(
+                "anidm_skip-mode=auto" in a
+                and "anidm_skip-intro=30.00-120.00" in a
+                and "anidm_skip-outro=1300.00-1390.00" in a
+                for a in mpv_skip
+            )
+        )
+
+        mpv_skip_off = build_stream_command(
+            info,
+            which_fn=lambda name: "/usr/bin/mpv" if name == "mpv" else None,
+            skip_mode="off",
+            skip_intro=(30.0, 120.0),
+        )
+        self.assertFalse(any("anidm_skip.lua" in a for a in mpv_skip_off))
+
 
 if __name__ == "__main__":
     unittest.main()

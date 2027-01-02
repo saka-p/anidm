@@ -20,6 +20,28 @@ from gi.repository import GdkPixbuf, Gio, Gtk
 COVER_CACHE = Path.home() / ".cache" / "ani-dm" / "covers"
 COVER_W, COVER_H = 140, 199
 COVER_MARGIN = 6
+MPV_SKIP_SCRIPT = (
+    Path(__file__).resolve().parent.parent / "data" / "mpv" / "anidm_skip.lua"
+)
+
+
+def _mpv_skip_args(skip_mode="prompt", skip_intro=None, skip_outro=None):
+    """Build mpv CLI args loading the bundled intro/outro skipper Lua script."""
+    if skip_mode == "off" or not MPV_SKIP_SCRIPT.is_file():
+        return []
+    parts = [f"anidm_skip-mode={skip_mode}"]
+    if skip_intro and len(skip_intro) == 2:
+        s, e = float(skip_intro[0]), float(skip_intro[1])
+        if e > s + 5.0:
+            parts.append(f"anidm_skip-intro={s:.2f}-{e:.2f}")
+    if skip_outro and len(skip_outro) == 2:
+        s, e = float(skip_outro[0]), float(skip_outro[1])
+        if e > s + 5.0:
+            parts.append(f"anidm_skip-outro={s:.2f}-{e:.2f}")
+    return [
+        f"--script={MPV_SKIP_SCRIPT}",
+        f"--script-opts-append={','.join(parts)}",
+    ]
 
 
 def norm_title(s):
@@ -80,17 +102,30 @@ def format_media_type(fmt):
     }.get((fmt or "").upper(), fmt or "")
 
 
-def play_file(path, start_sec=0.0, player_mode="default", player_command=""):
+def play_file(
+    path,
+    start_sec=0.0,
+    player_mode="default",
+    player_command="",
+    skip_mode="prompt",
+    skip_intro=None,
+    skip_outro=None,
+):
     file_path = Path(path)
+    skip_args = _mpv_skip_args(
+        skip_mode=skip_mode, skip_intro=skip_intro, skip_outro=skip_outro
+    )
     if player_mode == "custom" and (player_command or "").strip():
         try:
             cmd = shlex.split(player_command.strip())
             if cmd:
-                exe = Path(cmd[0]).name
-                if start_sec and start_sec >= 5.0:
-                    if exe == "mpv" and not any(a.startswith("--start=") for a in cmd[1:]):
+                exe = Path(cmd[0]).name.lower()
+                if "mpv" in exe:
+                    if start_sec and start_sec >= 5.0 and not any(a.startswith("--start=") for a in cmd[1:]):
                         cmd.append(f"--start={int(start_sec)}")
-                    elif exe == "vlc" and not any(a.startswith("--start-time=") for a in cmd[1:]):
+                    cmd.extend(skip_args)
+                elif "vlc" in exe and start_sec and start_sec >= 5.0:
+                    if not any(a.startswith("--start-time=") for a in cmd[1:]):
                         cmd.append(f"--start-time={int(start_sec)}")
                 cmd.append(str(file_path))
                 subprocess.Popen(cmd, start_new_session=True)
@@ -98,24 +133,33 @@ def play_file(path, start_sec=0.0, player_mode="default", player_command=""):
         except Exception:
             pass
 
-    if start_sec and start_sec >= 5.0:
-        try:
-            app = Gio.AppInfo.get_default_for_type("video/mp4", False)
-            exe = Path(app.get_executable()).name if app and app.get_executable() else ""
-            if exe == "mpv":
-                subprocess.Popen(
-                    ["mpv", f"--start={int(start_sec)}", str(file_path)],
-                    start_new_session=True,
-                )
-                return
-            if exe == "vlc":
-                subprocess.Popen(
-                    ["vlc", f"--start-time={int(start_sec)}", str(file_path)],
-                    start_new_session=True,
-                )
-                return
-        except Exception:
-            pass
+    try:
+        app = Gio.AppInfo.get_default_for_type("video/mp4", False)
+        exe = Path(app.get_executable()).name.lower() if app and app.get_executable() else ""
+        if exe == "mpv" and (skip_args or (start_sec and start_sec >= 5.0)):
+            cmd = ["mpv"]
+            if start_sec and start_sec >= 5.0:
+                cmd.append(f"--start={int(start_sec)}")
+            cmd.extend(skip_args)
+            cmd.append(str(file_path))
+            subprocess.Popen(cmd, start_new_session=True)
+            return
+        if exe == "vlc" and start_sec and start_sec >= 5.0:
+            subprocess.Popen(
+                ["vlc", f"--start-time={int(start_sec)}", str(file_path)],
+                start_new_session=True,
+            )
+            return
+    except Exception:
+        pass
+    if skip_args and shutil.which("mpv"):
+        cmd = [shutil.which("mpv")]
+        if start_sec and start_sec >= 5.0:
+            cmd.append(f"--start={int(start_sec)}")
+        cmd.extend(skip_args)
+        cmd.append(str(file_path))
+        subprocess.Popen(cmd, start_new_session=True)
+        return
     Gio.AppInfo.launch_default_for_uri(file_path.as_uri(), None)
 
 
@@ -124,6 +168,9 @@ def build_stream_command(
     player_mode="default",
     player_command="",
     start_sec=0.0,
+    skip_mode="prompt",
+    skip_intro=None,
+    skip_outro=None,
     which_fn=shutil.which,
 ):
     """Build an argv list to stream an HLS/direct URL in mpv, vlc, or a custom player."""
@@ -155,6 +202,11 @@ def build_stream_command(
             cmd.append(f"--http-header-fields=Origin: {origin}")
         if start_sec and start_sec >= 5.0 and not any(a.startswith("--start=") for a in cmd[1:]):
             cmd.append(f"--start={int(start_sec)}")
+        cmd.extend(
+            _mpv_skip_args(
+                skip_mode=skip_mode, skip_intro=skip_intro, skip_outro=skip_outro
+            )
+        )
         if sub_url:
             cmd.append(f"--sub-file={sub_url}")
         elif is_hls:
@@ -173,13 +225,24 @@ def build_stream_command(
     return cmd
 
 
-def stream_media(stream_info, player_mode="default", player_command="", start_sec=0.0):
+def stream_media(
+    stream_info,
+    player_mode="default",
+    player_command="",
+    start_sec=0.0,
+    skip_mode="prompt",
+    skip_intro=None,
+    skip_outro=None,
+):
     """Launch an external media player to stream stream_info."""
     cmd = build_stream_command(
         stream_info,
         player_mode=player_mode,
         player_command=player_command,
         start_sec=start_sec,
+        skip_mode=skip_mode,
+        skip_intro=skip_intro,
+        skip_outro=skip_outro,
     )
     if cmd:
         subprocess.Popen(cmd, start_new_session=True)

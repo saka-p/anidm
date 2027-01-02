@@ -26,11 +26,20 @@ class DownloadJob:
 
 
 class DownloadManager:
-    def __init__(self, backend, library_dir, on_change=None, layout="jellyfin", audio="jpn"):
+    def __init__(
+        self,
+        backend,
+        library_dir,
+        on_change=None,
+        layout="jellyfin",
+        audio="jpn",
+        embed_chapters=False,
+    ):
         self.backend = backend
         self.library_dir = library_dir
         self.layout = layout
         self.audio = audio
+        self.embed_chapters = embed_chapters
         self.on_change = on_change
         self._jobs = []
         self._next_id = 0
@@ -235,7 +244,44 @@ class DownloadManager:
                 else:
                     job.status = Status.DONE
                     job.percent = 100.0
+            if job.status == Status.DONE and self.embed_chapters:
+                self._try_embed_chapters(job)
             self._notify()
+
+    def _try_embed_chapters(self, job):
+        """Best-effort lossless Intro/Outro MP4 chapter embedding for Jellyfin & mpv."""
+        try:
+            from pathlib import Path
+            from .chapters import embed_chapters, has_intro_chapter
+            from .intro_detect import detect_season_intros, lookup_skip_times
+
+            dest = Path(
+                self.backend.library_path(
+                    job.anime,
+                    job.episode,
+                    self.library_dir,
+                    layout=self.layout,
+                )
+            )
+            if not dest.is_file() or has_intro_chapter(dest):
+                return
+
+            skips = None
+            siblings = [
+                p for p in sorted(dest.parent.glob("*.mp4")) if p != dest and p.is_file()
+            ]
+            if siblings:
+                detected = detect_season_intros([dest, siblings[0]], detect_outro=True)
+                skips = detected.get(dest)
+            if skips is None or (skips.intro is None and skips.outro is None):
+                skips = lookup_skip_times(
+                    getattr(job.anime, "anilist_id", None),
+                    job.episode.number,
+                )
+            if skips is not None and (skips.intro or skips.outro):
+                embed_chapters(dest, intro=skips.intro, outro=skips.outro)
+        except Exception:
+            pass
 
     def _notify(self):
         if self.on_change:

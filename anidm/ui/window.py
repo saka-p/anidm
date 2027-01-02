@@ -81,6 +81,7 @@ class AniDmWindow(Adw.ApplicationWindow):
             on_change=lambda: GLib.idle_add(self._refresh_downloads),
             layout=self.library_layout,
             audio=self.config.audio_default,
+            embed_chapters=self.config.embed_intro_chapters,
         )
         self.watch_store = WatchStore(
             watched_threshold=self.config.watched_threshold / 100.0,
@@ -944,6 +945,7 @@ class AniDmWindow(Adw.ApplicationWindow):
         self.manager.library_dir = self.library_dir
         self.manager.layout = self.library_layout
         self.manager.audio = self.config.audio_default
+        self.manager.embed_chapters = self.config.embed_intro_chapters
         self.mpris.library_dir = self.library_dir
         self.watch_store.configure(
             watched_threshold=self.config.watched_threshold / 100.0,
@@ -1363,6 +1365,15 @@ class AniDmApp(Adw.Application):
             .ep-badge-busy {
                 background-color: alpha(@accent_bg_color, 0.20);
                 color: @accent_color;
+                border-radius: 999px;
+                padding: 2px 8px;
+                font-size: 11px;
+                font-weight: 700;
+            }
+            .ep-badge-skip {
+                background-color: rgba(124, 58, 237, 0.22);
+                border: 1px solid rgba(167, 139, 250, 0.36);
+                color: #c4b5fd;
                 border-radius: 999px;
                 padding: 2px 8px;
                 font-size: 11px;

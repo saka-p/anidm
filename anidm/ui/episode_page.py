@@ -12,7 +12,9 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Adw, Gio, GLib, GObject, Gtk, Pango
 
+from ..chapters import embed_chapters, find_chapter_segments
 from ..downloads import Status
+from ..intro_detect import detect_season_intros, lookup_skip_times
 from ..library import write_sidecar
 from ..synopsis_fading import SynopsisFading
 from ..watch_state import stream_key
@@ -37,6 +39,8 @@ class EpisodePage(Adw.NavigationPage):
         self.info = info
         self.anime = anime
         self._ep_meta = {}
+        self._chapter_cache = {}
+        self._detecting_intros = False
 
         actions = Gio.SimpleActionGroup()
         redl = Gio.SimpleAction.new("redownload", GLib.VariantType.new("s"))
@@ -267,10 +271,25 @@ class EpisodePage(Adw.NavigationPage):
         self.ep_heading = Gtk.Label(label="Episodes", xalign=0)
         self.ep_heading.add_css_class("title-2")
         self.ep_heading.set_hexpand(True)
+
+        self._detect_lbl = Gtk.Label(label="Detect Intros")
+        detect_inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        detect_inner.append(Gtk.Image(icon_name="media-skip-forward-symbolic"))
+        detect_inner.append(self._detect_lbl)
+        self.detect_intros_btn = Gtk.Button()
+        self.detect_intros_btn.set_child(detect_inner)
+        self.detect_intros_btn.add_css_class("flat")
+        self.detect_intros_btn.set_tooltip_text(
+            "Analyze downloaded episodes and embed Intro/Outro MP4 chapters for Jellyfin & mpv"
+        )
+        self.detect_intros_btn.set_visible(False)
+        self.detect_intros_btn.connect("clicked", self._on_detect_intros)
+
         self.select_all_btn = Gtk.Button(label="Select All")
         self.select_all_btn.add_css_class("flat")
         self.select_all_btn.connect("clicked", self._on_toggle_select_all)
         self.ep_header_row.append(self.ep_heading)
+        self.ep_header_row.append(self.detect_intros_btn)
         self.ep_header_row.append(self.select_all_btn)
         self.ep_header_row.set_visible(False)
 
@@ -686,6 +705,11 @@ class EpisodePage(Adw.NavigationPage):
         watch_badge.set_visible(False)
         chips.append(watch_badge)
 
+        skip_chip = Gtk.Label(label="Intro")
+        skip_chip.add_css_class("ep-badge-skip")
+        skip_chip.set_visible(False)
+        chips.append(skip_chip)
+
         info_box.append(title_lbl)
         info_box.append(chips)
 
@@ -744,6 +768,7 @@ class EpisodePage(Adw.NavigationPage):
         card._dl_chip = dl_chip
         card._busy_chip = busy_chip
         card._watch_badge = watch_badge
+        card._skip_chip = skip_chip
         card._check = check
         card._status = status
         card._status_spinner = spinner
@@ -798,6 +823,7 @@ class EpisodePage(Adw.NavigationPage):
         self.download_btn.set_sensitive(True)
         self._update_download_btn()
         self.refresh_download_states()
+        self._scan_existing_chapters_async()
 
     def _on_error(self, message):
         self.list_spinner.set_visible(False)
@@ -900,12 +926,171 @@ class EpisodePage(Adw.NavigationPage):
         path = self._ep_path(ep)
         start_sec = self.window.watch_store.resume_position(path)
         cfg = self.window.config
-        play_file(
-            path,
-            start_sec=start_sec,
-            player_mode=cfg.player_mode,
-            player_command=cfg.player_command,
+        if cfg.intro_skip_mode == "off":
+            play_file(
+                path,
+                start_sec=start_sec,
+                player_mode=cfg.player_mode,
+                player_command=cfg.player_command,
+                skip_mode="off",
+            )
+            return
+
+        cached = self._chapter_cache.get(str(path))
+        if cached and (cached[0] or cached[1]):
+            play_file(
+                path,
+                start_sec=start_sec,
+                player_mode=cfg.player_mode,
+                player_command=cfg.player_command,
+                skip_mode=cfg.intro_skip_mode,
+                skip_intro=cached[0],
+                skip_outro=cached[1],
+            )
+            return
+
+        aid = self.info.anilist_id
+
+        def worker():
+            skips = None
+            try:
+                skips = lookup_skip_times(aid, ep.number, mp4_path=path)
+            except Exception:
+                skips = None
+            play_file(
+                path,
+                start_sec=start_sec,
+                player_mode=cfg.player_mode,
+                player_command=cfg.player_command,
+                skip_mode=cfg.intro_skip_mode,
+                skip_intro=skips.intro if skips else None,
+                skip_outro=skips.outro if skips else None,
+            )
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _scan_existing_chapters_async(self):
+        if self.anime is None:
+            return
+        targets = [
+            (r._episode.number, self._ep_path(r._episode))
+            for r in self._rows()
+            if self._ep_path(r._episode).is_file()
+        ]
+        if not targets:
+            return
+
+        def worker():
+            found = {}
+            for _num, path in targets:
+                try:
+                    found[str(path)] = find_chapter_segments(path)
+                except Exception:
+                    pass
+            GLib.idle_add(self._apply_chapter_cache, found)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _apply_chapter_cache(self, found):
+        self._chapter_cache.update(found)
+        for row in self._rows():
+            self._update_skip_chip(row)
+        return False
+
+    def _update_skip_chip(self, row):
+        if self.anime is None:
+            row._skip_chip.set_visible(False)
+            return
+        path = self._ep_path(row._episode)
+        spans = self._chapter_cache.get(str(path))
+        if not spans or (spans[0] is None and spans[1] is None):
+            row._skip_chip.set_visible(False)
+            return
+        intro, outro = spans
+        bits = []
+        if intro:
+            bits.append(f"Intro {format_timestamp(intro[0])}–{format_timestamp(intro[1])}")
+        if outro:
+            bits.append(f"Outro {format_timestamp(outro[0])}–{format_timestamp(outro[1])}")
+        row._skip_chip.set_label(
+            "Intro · Outro" if (intro and outro) else ("Intro" if intro else "Outro")
         )
+        row._skip_chip.set_tooltip_text(" · ".join(bits) + " (embedded in MP4)")
+        row._skip_chip.set_visible(True)
+
+    def _on_detect_intros(self, _btn):
+        if self._detecting_intros or self.anime is None:
+            return
+        pairs = [
+            (r._episode, self._ep_path(r._episode))
+            for r in self._rows()
+            if self._ep_path(r._episode).is_file()
+        ]
+        if not pairs:
+            return
+        self._detecting_intros = True
+        self.detect_intros_btn.set_sensitive(False)
+        self._detect_lbl.set_label("Analyzing…")
+        aid = self.info.anilist_id
+
+        def on_progress(done, total, _label):
+            GLib.idle_add(self._detect_lbl.set_label, f"Analyzing {done}/{total}…")
+
+        def worker():
+            paths = [p for _ep, p in pairs]
+            by_path = {}
+            if len(paths) >= 2:
+                try:
+                    by_path = detect_season_intros(
+                        paths, detect_outro=True, on_progress=on_progress
+                    )
+                except Exception:
+                    by_path = {}
+
+            embedded = 0
+            updated_cache = {}
+            GLib.idle_add(self._detect_lbl.set_label, "Embedding chapters…")
+            for ep, path in pairs:
+                skips = by_path.get(path)
+                if skips is None or (skips.intro is None and skips.outro is None):
+                    try:
+                        skips = lookup_skip_times(aid, ep.number, mp4_path=None)
+                    except Exception:
+                        skips = None
+                if skips is not None and (skips.intro or skips.outro):
+                    try:
+                        if embed_chapters(path, intro=skips.intro, outro=skips.outro):
+                            embedded += 1
+                            updated_cache[str(path)] = (skips.intro, skips.outro)
+                    except Exception:
+                        pass
+
+            GLib.idle_add(self._on_detect_intros_done, embedded, len(pairs), updated_cache)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_detect_intros_done(self, embedded, total, updated_cache):
+        self._detecting_intros = False
+        self.detect_intros_btn.set_sensitive(True)
+        self._detect_lbl.set_label("Detect Intros")
+        self._chapter_cache.update(updated_cache)
+        for row in self._rows():
+            self._update_skip_chip(row)
+        if embedded > 0:
+            noun = "episode" if embedded == 1 else "episodes"
+            self.window.toasts.add_toast(
+                Adw.Toast(
+                    title=f"Embedded Intro/Outro chapters in {embedded}/{total} {noun} (Jellyfin-ready)"
+                )
+            )
+        else:
+            msg = (
+                "No shared intro found across these episodes."
+                if total >= 2
+                else "Download at least 2 episodes for local intro fingerprinting."
+            )
+            self.window.toasts.add_toast(Adw.Toast(title=msg))
+        return False
 
     def _act_play(self, _action, param):
         number = param.get_string()
@@ -960,11 +1145,20 @@ class EpisodePage(Adw.NavigationPage):
                         skey,
                         title=stream_info.get("title"),
                     )
+                skips = None
+                if cfg.intro_skip_mode != "off" and info.anilist_id:
+                    try:
+                        skips = lookup_skip_times(info.anilist_id, ep.number)
+                    except Exception:
+                        skips = None
                 stream_media(
                     stream_info,
                     player_mode=cfg.player_mode,
                     player_command=cfg.player_command,
                     start_sec=start_sec,
+                    skip_mode=cfg.intro_skip_mode,
+                    skip_intro=skips.intro if skips else None,
+                    skip_outro=skips.outro if skips else None,
                 )
             except Exception as e:
                 GLib.idle_add(self._on_stream_done, btn, ep, str(e))
@@ -1237,6 +1431,9 @@ class EpisodePage(Adw.NavigationPage):
             self._primary_row = None
             self.primary_play_btn.set_visible(False)
 
+        self.detect_intros_btn.set_visible(bool(downloaded))
+        for row in self._rows():
+            self._update_skip_chip(row)
         self._update_download_btn()
 
     def _confirm_delete(self, ep):

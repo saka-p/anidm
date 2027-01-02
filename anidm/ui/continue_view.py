@@ -13,6 +13,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, GLib, Gtk, Pango
 
 from ..backends.base import Episode
+from ..intro_detect import lookup_skip_times
 from ..library import scan_library
 from ..metadata.anilist import AnimeInfo
 from ..watch_state import stream_key
@@ -543,6 +544,7 @@ class ContinueView(Gtk.Box):
                 start_sec=item.start_sec,
                 player_mode=cfg.player_mode,
                 player_command=cfg.player_command,
+                skip_mode=cfg.intro_skip_mode,
             )
             return
 
@@ -592,11 +594,20 @@ class ContinueView(Gtk.Box):
                         str(item.watch_key),
                         title=stream_info.get("title"),
                     )
+                skips = None
+                if cfg.intro_skip_mode != "off" and item.info.anilist_id:
+                    try:
+                        skips = lookup_skip_times(item.info.anilist_id, item.episode_number)
+                    except Exception:
+                        skips = None
                 stream_media(
                     stream_info,
                     player_mode=cfg.player_mode,
                     player_command=cfg.player_command,
                     start_sec=item.start_sec,
+                    skip_mode=cfg.intro_skip_mode,
+                    skip_intro=skips.intro if skips else None,
+                    skip_outro=skips.outro if skips else None,
                 )
             except Exception as e:
                 GLib.idle_add(self._on_stream_finish, btn, str(e))

@@ -15,6 +15,9 @@ Shared engineering guide for AI agents maintaining `anidm` (GTK4/libadwaita anim
 - `anidm/config.py`: Atomic JSON app settings (`~/.config/ani-dm/config.json`) for library dir, layout (`jellyfin` | `flat`), audio default, player mode/command, and delete confirmation.
 - `anidm/library.py`: Single source of truth for library paths (`library_root`, `library_path`, `season_episode_number`), `.anidm.json` sidecar read/write, and read-only `scan_library()` (supports both `jellyfin` and `flat` layouts).
 - `anidm/bookmarks.py`: Thread-safe atomic JSON store (`~/.local/share/ani-dm/bookmarks.json`) for "Plan to Watch" bookmarked `AnimeInfo` entries.
+- `anidm/chapters.py`: Lossless `ffmpeg` MP4 chapter reader/embedder writing Jellyfin-compatible `Intro` / `Outro` chapters (`FFMETADATA1` + `-c copy`).
+- `anidm/intro_detect.py`: Cross-episode Chromaprint (`fpcalc` + NumPy) intro/outro audio fingerprinter with AniSkip v2 fallback and chapter-first `lookup_skip_times()`.
+- `anidm/data/mpv/anidm_skip.lua`: Bundled `mpv` Lua script rendering a clickable / `[Tab]` Skip Intro/Outro pill or auto-skipping segments from embedded chapters or AniSkip timestamps.
 - `anidm/watch_state.py`: Thread-safe JSON store (`~/.local/share/ani-dm/watch_state.json`) tracking per-file and `stream://<anilist_id>/<ep>` playback position, duration, optional stream metadata, and watched state (>= 90%).
 - `anidm/mpris.py`: Background session D-Bus MPRIS2 monitor (`org.mpris.MediaPlayer2.*`) updating `WatchStore` for files inside the library directory and active registered `ani-cli` streams.
 - `anidm/synopsis_fading.py`: Custom GTK widget for fading/expanding synopsis text.

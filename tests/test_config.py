@@ -44,6 +44,8 @@ class TestAppConfig(unittest.TestCase):
         self.assertEqual(cfg.watched_threshold, 90)
         self.assertEqual(cfg.resume_min_seconds, 5)
         self.assertTrue(cfg.show_continue_on_home)
+        self.assertEqual(cfg.intro_skip_mode, "prompt")
+        self.assertTrue(cfg.embed_intro_chapters)
 
     def test_library_path_obj_expands_tilde(self):
         cfg = AppConfig(library_dir="~/Videos/ani-dm")
@@ -205,6 +207,8 @@ class TestLoadSaveConfig(unittest.TestCase):
         self.assertEqual(cfg.watched_threshold, 90)
         self.assertEqual(cfg.resume_min_seconds, 5)
         self.assertTrue(cfg.show_continue_on_home)
+        self.assertEqual(cfg.intro_skip_mode, "prompt")
+        self.assertTrue(cfg.embed_intro_chapters)
 
     def test_corrupt_json_returns_defaults(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -238,6 +242,8 @@ class TestLoadSaveConfig(unittest.TestCase):
             AppConfig(resume_min_seconds=False),
             AppConfig(track_watch_history="yes"),
             AppConfig(show_continue_on_home=1),
+            AppConfig(intro_skip_mode="bogus"),
+            AppConfig(embed_intro_chapters="yes"),
         ]
         for cfg in bad_cfgs:
             with self.assertRaises(ValueError):

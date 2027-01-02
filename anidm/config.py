@@ -12,6 +12,7 @@ VALID_LAYOUTS = ("jellyfin", "flat")
 VALID_AUDIO = ("jpn", "eng")
 VALID_PLAYER_MODES = ("default", "custom")
 VALID_BACKENDS = ("animepahe", "ani-cli")
+VALID_INTRO_SKIP_MODES = ("prompt", "auto", "off")
 
 WATCHED_THRESHOLD_MIN = 50
 WATCHED_THRESHOLD_MAX = 99
@@ -34,6 +35,8 @@ class AppConfig:
     watched_threshold: int = DEFAULT_WATCHED_THRESHOLD
     resume_min_seconds: int = DEFAULT_RESUME_MIN_SECONDS
     show_continue_on_home: bool = True
+    intro_skip_mode: str = "prompt"
+    embed_intro_chapters: bool = True
 
     def library_path_obj(self) -> Path:
         return Path(self.library_dir).expanduser()
@@ -89,6 +92,16 @@ def _coerce(data):
     if not isinstance(show_continue_on_home, bool):
         show_continue_on_home = defaults.show_continue_on_home
 
+    intro_skip_mode = data.get("intro_skip_mode", defaults.intro_skip_mode)
+    if intro_skip_mode not in VALID_INTRO_SKIP_MODES:
+        intro_skip_mode = defaults.intro_skip_mode
+
+    embed_intro_chapters = data.get(
+        "embed_intro_chapters", defaults.embed_intro_chapters
+    )
+    if not isinstance(embed_intro_chapters, bool):
+        embed_intro_chapters = defaults.embed_intro_chapters
+
     watched_threshold = data.get("watched_threshold", defaults.watched_threshold)
     if not isinstance(watched_threshold, int) or isinstance(
         watched_threshold, bool
@@ -123,6 +136,8 @@ def _coerce(data):
         watched_threshold=watched_threshold,
         resume_min_seconds=resume_min_seconds,
         show_continue_on_home=show_continue_on_home,
+        intro_skip_mode=intro_skip_mode,
+        embed_intro_chapters=embed_intro_chapters,
     )
 
 
@@ -156,6 +171,12 @@ def save_config(cfg: AppConfig, path=DEFAULT_CONFIG_PATH) -> None:
     if not isinstance(cfg.show_continue_on_home, bool):
         raise ValueError(
             f"invalid show_continue_on_home: {cfg.show_continue_on_home!r}"
+        )
+    if cfg.intro_skip_mode not in VALID_INTRO_SKIP_MODES:
+        raise ValueError(f"invalid intro_skip_mode: {cfg.intro_skip_mode!r}")
+    if not isinstance(cfg.embed_intro_chapters, bool):
+        raise ValueError(
+            f"invalid embed_intro_chapters: {cfg.embed_intro_chapters!r}"
         )
     if (
         not isinstance(cfg.watched_threshold, int)

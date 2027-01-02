@@ -7,12 +7,23 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Adw, Gio, GLib, Gtk
 
-from ..config import VALID_AUDIO, VALID_BACKENDS, VALID_LAYOUTS, VALID_PLAYER_MODES
+from ..config import (
+    VALID_AUDIO,
+    VALID_BACKENDS,
+    VALID_INTRO_SKIP_MODES,
+    VALID_LAYOUTS,
+    VALID_PLAYER_MODES,
+)
 
 LAYOUT_LABELS = ("Jellyfin (Shows / Movies)", "Flat (One folder per title)")
 AUDIO_LABELS = ("Japanese (Sub)", "English (Dub)")
 PLAYER_LABELS = ("System Default", "Custom Command")
 BACKEND_LABELS = ("Animepahe", "ani-cli (Fast, no FlareSolverr)")
+INTRO_SKIP_LABELS = (
+    "Show Skip Button (Click / Tab)",
+    "Auto-Skip Intros",
+    "Off",
+)
 
 
 class PreferencesDialog(Adw.PreferencesDialog):
@@ -107,6 +118,35 @@ class PreferencesDialog(Adw.PreferencesDialog):
 
         page.add(play_group)
 
+        intro_group = Adw.PreferencesGroup(
+            title="Intro &amp; Outro Skipping",
+            description="Skip openings in mpv and embed standard Intro/Outro MP4 chapters for Jellyfin.",
+        )
+
+        self.intro_skip_row = Adw.ComboRow(
+            title="Intro Skipper (mpv)",
+            model=Gtk.StringList.new(list(INTRO_SKIP_LABELS)),
+        )
+        self.intro_skip_row.set_selected(
+            VALID_INTRO_SKIP_MODES.index(cfg.intro_skip_mode)
+            if cfg.intro_skip_mode in VALID_INTRO_SKIP_MODES
+            else 0
+        )
+        self.intro_skip_row.connect("notify::selected", self._on_intro_skip_changed)
+        intro_group.add(self.intro_skip_row)
+
+        self.embed_chapters_row = Adw.SwitchRow(
+            title="Embed Intro/Outro MP4 chapters",
+            subtitle="Losslessly mux Intro &amp; Outro chapters into new downloads for Jellyfin",
+            active=cfg.embed_intro_chapters,
+        )
+        self.embed_chapters_row.connect(
+            "notify::active", self._on_embed_chapters_changed
+        )
+        intro_group.add(self.embed_chapters_row)
+
+        page.add(intro_group)
+
         watch_group = Adw.PreferencesGroup(
             title="Continue Watching &amp; History",
             description="Tracks playback automatically from MPRIS-compatible players like mpv and VLC.",
@@ -200,6 +240,14 @@ class PreferencesDialog(Adw.PreferencesDialog):
 
     def _on_confirm_del_changed(self, row, _pspec):
         self.window.update_config(confirm_delete=row.get_active())
+
+    def _on_intro_skip_changed(self, row, _pspec):
+        idx = row.get_selected()
+        if 0 <= idx < len(VALID_INTRO_SKIP_MODES):
+            self.window.update_config(intro_skip_mode=VALID_INTRO_SKIP_MODES[idx])
+
+    def _on_embed_chapters_changed(self, row, _pspec):
+        self.window.update_config(embed_intro_chapters=row.get_active())
 
     def _on_track_watch_changed(self, row, _pspec):
         self.window.update_config(track_watch_history=row.get_active())
