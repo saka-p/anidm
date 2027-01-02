@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import stat
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -312,6 +313,8 @@ def embed_chapters(
             return False
         if not read_chapters(tmp_mp4):
             return False
+        orig_mode = stat.S_IMODE(path.stat().st_mode)
+        os.chmod(tmp_mp4, orig_mode or 0o644)
         os.replace(tmp_mp4, path)
         return True
     except (OSError, subprocess.SubprocessError, ValueError):

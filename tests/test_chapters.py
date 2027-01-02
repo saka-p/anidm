@@ -228,6 +228,7 @@ class TestEmbedChaptersRealFile(unittest.TestCase):
             tmp_path = Path(tmp_dir)
             mp4 = tmp_path / "episode.mp4"
             make_synthetic_mp4(mp4, duration=12)
+            mp4.chmod(0o644)
 
             duration = probe_duration(mp4)
             self.assertGreater(duration, 10.0)
@@ -242,6 +243,7 @@ class TestEmbedChaptersRealFile(unittest.TestCase):
                 duration_sec=duration,
             )
             self.assertTrue(ok)
+            self.assertEqual(mp4.stat().st_mode & 0o777, 0o644)
 
             parsed = read_chapters(mp4)
             self.assertEqual(
