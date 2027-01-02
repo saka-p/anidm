@@ -1278,6 +1278,12 @@ class EpisodePage(Adw.NavigationPage):
                 )
             entry = self.window.watch_store.set_watched(target, True)
             self.window.push_jellyfin_watch(entry)
+            self.window.push_anilist_progress(
+                self.info.anilist_id,
+                ep.number,
+                total_episodes=self.info.episodes
+                or (self.anime.episodes if self.anime else None),
+            )
             self.refresh_download_states()
             if self.window.home._loaded_once:
                 self.window.home.refresh_continue_shelf()

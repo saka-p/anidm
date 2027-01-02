@@ -91,8 +91,8 @@ Goal: Move beyond search-only to browsing anime by genre, popularity, airing sea
 
 ## Phase 7: Polish, Integrations & Future Rewrite
 
-- [ ] **7.1 Keyboard Shortcuts & GNOME Polish:** Add standard shortcuts (`Ctrl+F` Search, `Ctrl+,` Preferences, `Alt+Left` / `Escape` Back, `F5` Refresh) and a native `Gtk.ShortcutsWindow` (`Ctrl+?`).
-- [ ] **7.2 One-Click Background Sync Timer in Preferences:** Toggle `~/.config/systemd/user/anidm-sync.timer` directly from Preferences instead of installing systemd units manually.
-- [ ] **7.3 AniList Account Sync (OAuth):** Two-way sync of Watched progress and Plan to Watch bookmarks with the user's AniList account.
-- [ ] **7.4 Release & Arch/CachyOS Packaging:** Tag a `v1.0.0` GitHub release and add an Arch `PKGBUILD` / install script.
+- [x] **7.1 Keyboard Shortcuts & GNOME Polish:** Standard shortcuts (`Ctrl+F` Search, `Ctrl+,` Preferences, `Alt+Left` / `Escape` Back, `F5` / `Ctrl+R` Refresh, `Ctrl+1..4` Tabs) and native `Adw.ShortcutsDialog` (`Ctrl+?`).
+- [x] **7.2 One-Click Background Sync Timer in Preferences:** Toggle `~/.config/systemd/user/anidm-sync.timer` directly from Preferences.
+- [x] **7.3 AniList Account Sync (OAuth / Token):** Two-way sync of Watched progress and Plan to Watch bookmarks with AniList (`anidm/anilist_sync.py` + Preferences + window hooks).
+- [x] **7.4 Release & Arch/CachyOS Packaging:** Added `packaging/PKGBUILD`, `packaging/install.sh`, and tagged `v1.0.0`.
 - [ ] **7.5 Separate Rust GPU-Accelerated Rewrite (`anidm-rs`):** Keep the Python/GTK4 build stable while building a next-gen GPU-rendered Rust version (GPUI or Iced) in a separate repo sharing the same `~/.config/ani-dm` and `~/Videos/ani-dm` data formats.

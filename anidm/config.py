@@ -50,6 +50,10 @@ class AppConfig:
     jellyfin_api_key: str = ""
     jellyfin_user_id: str = ""
     auto_sync_tracked_on_launch: bool = True
+    anilist_sync_enabled: bool = False
+    anilist_token: str = ""
+    anilist_username: str = ""
+    anilist_user_id: int = 0
 
     def library_path_obj(self) -> Path:
         return Path(self.library_dir).expanduser()
@@ -161,6 +165,24 @@ def _coerce(data):
     if not isinstance(auto_sync_tracked_on_launch, bool):
         auto_sync_tracked_on_launch = defaults.auto_sync_tracked_on_launch
 
+    anilist_sync_enabled = data.get(
+        "anilist_sync_enabled", defaults.anilist_sync_enabled
+    )
+    if not isinstance(anilist_sync_enabled, bool):
+        anilist_sync_enabled = defaults.anilist_sync_enabled
+
+    anilist_token = data.get("anilist_token", defaults.anilist_token)
+    if not isinstance(anilist_token, str):
+        anilist_token = defaults.anilist_token
+
+    anilist_username = data.get("anilist_username", defaults.anilist_username)
+    if not isinstance(anilist_username, str):
+        anilist_username = defaults.anilist_username
+
+    anilist_user_id = data.get("anilist_user_id", defaults.anilist_user_id)
+    if not isinstance(anilist_user_id, int) or isinstance(anilist_user_id, bool) or anilist_user_id < 0:
+        anilist_user_id = defaults.anilist_user_id
+
     watched_threshold = data.get("watched_threshold", defaults.watched_threshold)
     if not isinstance(watched_threshold, int) or isinstance(
         watched_threshold, bool
@@ -205,6 +227,10 @@ def _coerce(data):
         jellyfin_api_key=jellyfin_api_key,
         jellyfin_user_id=jellyfin_user_id,
         auto_sync_tracked_on_launch=auto_sync_tracked_on_launch,
+        anilist_sync_enabled=anilist_sync_enabled,
+        anilist_token=anilist_token,
+        anilist_username=anilist_username,
+        anilist_user_id=anilist_user_id,
     )
 
 
@@ -271,6 +297,12 @@ def save_config(cfg: AppConfig, path=DEFAULT_CONFIG_PATH) -> None:
         raise ValueError(
             f"invalid auto_sync_tracked_on_launch: {cfg.auto_sync_tracked_on_launch!r}"
         )
+    if not isinstance(cfg.anilist_sync_enabled, bool):
+        raise ValueError(
+            f"invalid anilist_sync_enabled: {cfg.anilist_sync_enabled!r}"
+        )
+    if not isinstance(cfg.anilist_user_id, int) or isinstance(cfg.anilist_user_id, bool) or cfg.anilist_user_id < 0:
+        raise ValueError(f"invalid anilist_user_id: {cfg.anilist_user_id!r}")
     if (
         not isinstance(cfg.watched_threshold, int)
         or isinstance(cfg.watched_threshold, bool)

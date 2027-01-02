@@ -13,9 +13,11 @@ from anidm.metadata.anilist import AnimeInfo
 from anidm.sync import (
     SyncAction,
     find_missing_episodes,
+    is_systemd_timer_enabled,
     match_show_on_backend,
     render_systemd_units,
     run_sync,
+    set_systemd_timer_enabled,
 )
 from anidm.tracked import TrackedStore
 
@@ -493,6 +495,157 @@ class TestSystemdUnits(unittest.TestCase):
         self.assertEqual(rc, 0)
         run.assert_called_once_with(dry_run=True)
         self.assertIn("Checked 1 tracked shows", out.getvalue())
+
+
+class TestSystemdTimerManagement(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.unit_dir = Path(self.tmp.name) / "systemd" / "user"
+
+    def _ok_result(self):
+        return mock.Mock(returncode=0, stdout="", stderr="")
+
+    def test_set_enabled_without_systemctl_writes_units(self):
+        ok, msg = set_systemd_timer_enabled(
+            True,
+            unit_dir=self.unit_dir,
+            python_exe="/usr/bin/python3",
+            run_systemctl=False,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(msg, "Hourly background sync enabled")
+        service_path = self.unit_dir / "anidm-sync.service"
+        timer_path = self.unit_dir / "anidm-sync.timer"
+        self.assertTrue(service_path.is_file())
+        self.assertTrue(timer_path.is_file())
+        service, timer = render_systemd_units("/usr/bin/python3")
+        self.assertEqual(service_path.read_text(encoding="utf-8"), service)
+        self.assertEqual(timer_path.read_text(encoding="utf-8"), timer)
+        self.assertTrue(
+            is_systemd_timer_enabled(self.unit_dir, run_systemctl=False)
+        )
+
+    def test_set_disabled_without_systemctl_removes_units(self):
+        set_systemd_timer_enabled(
+            True,
+            unit_dir=self.unit_dir,
+            python_exe="/usr/bin/python3",
+            run_systemctl=False,
+        )
+        ok, msg = set_systemd_timer_enabled(
+            False, unit_dir=self.unit_dir, run_systemctl=False
+        )
+        self.assertTrue(ok)
+        self.assertEqual(msg, "Background sync disabled")
+        self.assertFalse((self.unit_dir / "anidm-sync.service").exists())
+        self.assertFalse((self.unit_dir / "anidm-sync.timer").exists())
+        self.assertFalse(
+            is_systemd_timer_enabled(self.unit_dir, run_systemctl=False)
+        )
+
+    def test_set_enabled_with_mocked_systemctl(self):
+        with mock.patch(
+            "anidm.sync.subprocess.run", return_value=self._ok_result()
+        ) as run:
+            ok, msg = set_systemd_timer_enabled(
+                True,
+                unit_dir=self.unit_dir,
+                python_exe="/usr/bin/python3",
+            )
+        self.assertTrue(ok)
+        self.assertEqual(msg, "Hourly background sync enabled")
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(
+            commands,
+            [
+                ["systemctl", "--user", "daemon-reload"],
+                [
+                    "systemctl",
+                    "--user",
+                    "enable",
+                    "--now",
+                    "anidm-sync.timer",
+                ],
+            ],
+        )
+
+    def test_set_enabled_systemctl_failure_returns_stderr(self):
+        result = mock.Mock(returncode=1, stdout="", stderr="Failed to enable unit")
+        with mock.patch("anidm.sync.subprocess.run", return_value=result):
+            ok, msg = set_systemd_timer_enabled(
+                True,
+                unit_dir=self.unit_dir,
+                python_exe="/usr/bin/python3",
+            )
+        self.assertFalse(ok)
+        self.assertEqual(msg, "Failed to enable unit")
+
+    def test_set_disabled_with_mocked_systemctl(self):
+        set_systemd_timer_enabled(
+            True,
+            unit_dir=self.unit_dir,
+            python_exe="/usr/bin/python3",
+            run_systemctl=False,
+        )
+        with mock.patch(
+            "anidm.sync.subprocess.run", return_value=self._ok_result()
+        ) as run:
+            ok, msg = set_systemd_timer_enabled(
+                False, unit_dir=self.unit_dir
+            )
+        self.assertTrue(ok)
+        self.assertEqual(msg, "Background sync disabled")
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(
+            commands,
+            [
+                [
+                    "systemctl",
+                    "--user",
+                    "disable",
+                    "--now",
+                    "anidm-sync.timer",
+                ],
+                ["systemctl", "--user", "daemon-reload"],
+            ],
+        )
+        self.assertFalse((self.unit_dir / "anidm-sync.service").exists())
+        self.assertFalse((self.unit_dir / "anidm-sync.timer").exists())
+
+    def test_is_systemd_timer_enabled_with_mocked_systemctl(self):
+        self.assertFalse(
+            is_systemd_timer_enabled(self.unit_dir, run_systemctl=True)
+        )
+        self.unit_dir.mkdir(parents=True, exist_ok=True)
+        (self.unit_dir / "anidm-sync.timer").write_text(
+            "[Timer]\n", encoding="utf-8"
+        )
+        with mock.patch(
+            "anidm.sync.subprocess.run", return_value=mock.Mock(returncode=0)
+        ) as run:
+            self.assertTrue(
+                is_systemd_timer_enabled(self.unit_dir, run_systemctl=True)
+            )
+            self.assertEqual(
+                run.call_args.args[0],
+                ["systemctl", "--user", "is-enabled", "anidm-sync.timer"],
+            )
+        with mock.patch(
+            "anidm.sync.subprocess.run", return_value=mock.Mock(returncode=1)
+        ):
+            self.assertFalse(
+                is_systemd_timer_enabled(self.unit_dir, run_systemctl=True)
+            )
+        with mock.patch(
+            "anidm.sync.subprocess.run", side_effect=FileNotFoundError
+        ):
+            self.assertTrue(
+                is_systemd_timer_enabled(self.unit_dir, run_systemctl=True)
+            )
+        self.assertTrue(
+            is_systemd_timer_enabled(self.unit_dir, run_systemctl=False)
+        )
 
 
 if __name__ == "__main__":

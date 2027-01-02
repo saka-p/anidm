@@ -12,9 +12,10 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 
 from curl_cffi import requests
-from gi.repository import Adw, Gdk, GdkPixbuf, GLib, Gtk
+from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk
 
 from .. import catalog, flaresolverr
+from ..anilist_sync import AniListSyncClient
 from ..backends.anicli import AniCliBackend
 from ..backends.animepahe import AnimepaheBackend
 from ..bookmarks import BookmarkStore
@@ -68,6 +69,7 @@ class AniDmWindow(Adw.ApplicationWindow):
         self.bookmarks = BookmarkStore()
         self.tracked = TrackedStore()
         self._jellyfin = self._build_jellyfin_client()
+        self._anilist_sync = self._build_anilist_sync_client()
 
         self.manager = DownloadManager(
             self.backend,
@@ -134,14 +136,21 @@ class AniDmWindow(Adw.ApplicationWindow):
         switcher.set_stack(self.view_stack)
         switcher.set_policy(Adw.ViewSwitcherPolicy.WIDE)
 
+        shortcuts_btn = Gtk.Button(
+            icon_name="preferences-desktop-keyboard-shortcuts-symbolic"
+        )
+        shortcuts_btn.set_tooltip_text("Keyboard Shortcuts (Ctrl+?)")
+        shortcuts_btn.connect("clicked", lambda _b: self.show_shortcuts_dialog())
+
         prefs_btn = Gtk.Button(icon_name="preferences-system-symbolic")
-        prefs_btn.set_tooltip_text("Preferences")
+        prefs_btn.set_tooltip_text("Preferences (Ctrl+,)")
         prefs_btn.connect("clicked", self._on_open_preferences)
 
         root_header = Adw.HeaderBar()
         root_header.set_title_widget(switcher)
         root_header.pack_start(self._make_queue_btn())
         root_header.pack_end(prefs_btn)
+        root_header.pack_end(shortcuts_btn)
 
         root_toolbar = Adw.ToolbarView()
         root_toolbar.add_top_bar(root_header)
@@ -157,8 +166,12 @@ class AniDmWindow(Adw.ApplicationWindow):
         self.toasts.set_child(self.navview)
         self.set_content(self.toasts)
 
+        self._setup_shortcuts(app)
+
         if self._jellyfin is not None:
             self.sync_jellyfin_pull(silent=True)
+        if self._anilist_sync is not None:
+            self.sync_anilist_bookmarks(silent=True)
         if self.config.auto_sync_tracked_on_launch and self.tracked.count() > 0:
             threading.Thread(target=self._auto_sync_tracked, daemon=True).start()
 
@@ -175,6 +188,109 @@ class AniDmWindow(Adw.ApplicationWindow):
                 user_id=cfg.jellyfin_user_id or "",
             )
         return None
+
+    def _build_anilist_sync_client(self):
+        cfg = self.config
+        if cfg.anilist_sync_enabled and (cfg.anilist_token or "").strip():
+            return AniListSyncClient(
+                cfg.anilist_token,
+                user_id=cfg.anilist_user_id or 0,
+                username=cfg.anilist_username or "",
+            )
+        return None
+
+    def _setup_shortcuts(self, app):
+        def add_action(name, callback, accels=None):
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", lambda _a, _p: callback())
+            self.add_action(action)
+            if app is not None and accels:
+                app.set_accels_for_action(f"win.{name}", accels)
+
+        add_action("focus-search", self.focus_search, ["<Control>f"])
+        add_action(
+            "preferences",
+            lambda: self._on_open_preferences(None),
+            ["<Control>comma"],
+        )
+        add_action("go-back", self.go_back, ["<Alt>Left"])
+        add_action("refresh", self.refresh_current_view, ["F5", "<Control>r"])
+        add_action("shortcuts", self.show_shortcuts_dialog, ["<Control>question"])
+        add_action("tab-home", lambda: self.switch_tab("home"), ["<Control>1"])
+        add_action(
+            "tab-continue", lambda: self.switch_tab("continue"), ["<Control>2"]
+        )
+        add_action("tab-search", lambda: self.switch_tab("search"), ["<Control>3"])
+        add_action(
+            "tab-library", lambda: self.switch_tab("library"), ["<Control>4"]
+        )
+
+        key_ctrl = Gtk.EventControllerKey()
+        key_ctrl.connect("key-pressed", self._on_window_key_pressed)
+        self.add_controller(key_ctrl)
+
+    def _on_window_key_pressed(self, _ctrl, keyval, _keycode, state):
+        if keyval == Gdk.KEY_Escape and not (
+            state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK)
+        ):
+            if self.go_back():
+                return True
+        return False
+
+    def switch_tab(self, tab_name):
+        while self.navview.pop():
+            pass
+        self.view_stack.set_visible_child_name(tab_name)
+
+    def focus_search(self):
+        self.switch_tab("search")
+        self.search_entry.grab_focus()
+        self.search_entry.select_region(0, -1)
+
+    def go_back(self):
+        return bool(self.navview.pop())
+
+    def refresh_current_view(self):
+        page = self.navview.get_visible_page()
+        if isinstance(page, EpisodePage):
+            page.reload_for_backend(keep_source=True)
+            return
+        name = self.view_stack.get_visible_child_name()
+        if name == "home":
+            self.home.load(force_refresh=True)
+        elif name == "continue":
+            self.continue_view.refresh()
+            if self._jellyfin is not None:
+                self.sync_jellyfin_pull(silent=False)
+        elif name == "search":
+            self.search_view._start_search_or_browse(page=1)
+        elif name == "library":
+            self.library.refresh()
+
+    def build_shortcuts_dialog(self):
+        dialog = Adw.ShortcutsDialog()
+
+        nav = Adw.ShortcutsSection(title="Navigation")
+        nav.add(Adw.ShortcutsItem.new("Focus Search", "<Control>f"))
+        nav.add(Adw.ShortcutsItem.new("Go Back", "<Alt>Left Escape"))
+        nav.add(Adw.ShortcutsItem.new("Home Tab", "<Control>1"))
+        nav.add(Adw.ShortcutsItem.new("Continue Watching Tab", "<Control>2"))
+        nav.add(Adw.ShortcutsItem.new("Search & Browse Tab", "<Control>3"))
+        nav.add(Adw.ShortcutsItem.new("Library Tab", "<Control>4"))
+        dialog.add(nav)
+
+        view = Adw.ShortcutsSection(title="Views & Sync")
+        view.add(Adw.ShortcutsItem.new("Refresh Current Page", "F5 <Control>r"))
+        dialog.add(view)
+
+        app_sec = Adw.ShortcutsSection(title="Application")
+        app_sec.add(Adw.ShortcutsItem.new("Preferences", "<Control>comma"))
+        app_sec.add(Adw.ShortcutsItem.new("Keyboard Shortcuts", "<Control>question"))
+        dialog.add(app_sec)
+        return dialog
+
+    def show_shortcuts_dialog(self):
+        self.build_shortcuts_dialog().present(self)
 
     def _make_queue_btn(self):
         btn = Gtk.MenuButton()
@@ -485,6 +601,19 @@ class AniDmWindow(Adw.ApplicationWindow):
             if self._jellyfin is not None and kwargs.get("jellyfin_sync_enabled"):
                 self.sync_jellyfin_pull(silent=False)
 
+        if any(
+            k in kwargs
+            for k in (
+                "anilist_sync_enabled",
+                "anilist_token",
+                "anilist_username",
+                "anilist_user_id",
+            )
+        ):
+            self._anilist_sync = self._build_anilist_sync_client()
+            if self._anilist_sync is not None and kwargs.get("anilist_sync_enabled"):
+                self.sync_anilist_bookmarks(silent=True)
+
         if "track_watch_history" in kwargs:
             if self.config.track_watch_history:
                 self.mpris.start()
@@ -522,6 +651,8 @@ class AniDmWindow(Adw.ApplicationWindow):
             self.toasts.add_toast(Adw.Toast(title="Couldn't bookmark: missing AniList ID"))
             return False
         added = self.bookmarks.toggle(info)
+        if added:
+            self.push_anilist_planning(info.anilist_id)
         label = info.title or info.romaji or "Anime"
         self.toasts.add_toast(
             Adw.Toast(
@@ -592,6 +723,63 @@ class AniDmWindow(Adw.ApplicationWindow):
             return
         threading.Thread(target=jf.push_entry, args=(entry,), daemon=True).start()
 
+    def push_anilist_progress(self, anilist_id, episode_number, total_episodes=None):
+        al = self._anilist_sync
+        if al is None or not anilist_id or not episode_number:
+            return
+        threading.Thread(
+            target=al.push_progress,
+            args=(anilist_id, episode_number),
+            kwargs={"total_episodes": total_episodes},
+            daemon=True,
+        ).start()
+
+    def push_anilist_planning(self, anilist_id):
+        al = self._anilist_sync
+        if al is None or not anilist_id:
+            return
+        threading.Thread(
+            target=al.push_planning,
+            args=(anilist_id,),
+            daemon=True,
+        ).start()
+
+    def sync_anilist_bookmarks(self, silent=False):
+        al = self._anilist_sync
+        if al is None:
+            if not silent:
+                self.toasts.add_toast(
+                    Adw.Toast(title="AniList sync is not configured")
+                )
+            return
+
+        def worker():
+            try:
+                pulled, pushed = al.sync_bookmarks(self.bookmarks)
+            except Exception:
+                pulled, pushed = -1, -1
+            GLib.idle_add(self._on_anilist_bookmarks_synced, pulled, pushed, silent)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_anilist_bookmarks_synced(self, pulled, pushed, silent):
+        if pulled < 0:
+            if not silent:
+                self.toasts.add_toast(Adw.Toast(title="AniList bookmark sync failed"))
+            return False
+        if pulled > 0:
+            if self.home._loaded_once:
+                self.home.refresh_bookmarks()
+            if self.view_stack.get_visible_child_name() == "library":
+                self.library.refresh()
+        if not silent:
+            if pulled > 0 or pushed > 0:
+                msg = f"AniList synced: {pulled} pulled, {pushed} pushed"
+            else:
+                msg = "Plan to Watch is already up to date with AniList"
+            self.toasts.add_toast(Adw.Toast(title=msg))
+        return False
+
     def _auto_sync_tracked(self):
         try:
             from ..sync import find_missing_episodes
@@ -640,6 +828,12 @@ class AniDmWindow(Adw.ApplicationWindow):
     def _on_watch_updated(self, entry=None, push_remote=True):
         if push_remote and entry is not None:
             self.push_jellyfin_watch(entry)
+            if entry.watched and entry.anilist_id and entry.episode_number:
+                self.push_anilist_progress(
+                    entry.anilist_id,
+                    entry.episode_number,
+                    total_episodes=entry.total_episodes,
+                )
         page = self.navview.get_visible_page()
         if isinstance(page, EpisodePage):
             page.refresh_download_states()

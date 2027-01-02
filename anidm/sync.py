@@ -6,6 +6,7 @@ systemd timer) or imported by the GUI to find missing episodes.
 
 import argparse
 import re
+import subprocess
 import sys
 from dataclasses import dataclass
 from difflib import SequenceMatcher
@@ -23,6 +24,7 @@ from .tracked import TrackedStore
 TITLE_MATCH_THRESHOLD = 0.72
 YEAR_BONUS = 0.06
 EPISODES_BONUS = 0.04
+SYSTEMD_USER_DIR = Path.home() / ".config" / "systemd" / "user"
 
 
 @dataclass
@@ -403,6 +405,95 @@ def render_systemd_units(python_exe=sys.executable) -> tuple[str, str]:
         "WantedBy=timers.target\n"
     )
     return service, timer
+
+
+def _run_systemctl(args):
+    return subprocess.run(
+        ["systemctl", "--user", *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _result_stderr(result, fallback):
+    stderr = getattr(result, "stderr", "") or ""
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode("utf-8", "replace")
+    stderr = str(stderr).strip()
+    return stderr or fallback
+
+
+def is_systemd_timer_enabled(unit_dir=SYSTEMD_USER_DIR, run_systemctl=True) -> bool:
+    """Return whether the hourly user timer unit is installed and enabled."""
+    timer_path = Path(unit_dir) / "anidm-sync.timer"
+    if not timer_path.is_file():
+        return False
+    if not run_systemctl:
+        return True
+    try:
+        result = _run_systemctl(["is-enabled", "anidm-sync.timer"])
+    except (FileNotFoundError, OSError):
+        return True
+    return getattr(result, "returncode", 1) == 0
+
+
+def set_systemd_timer_enabled(
+    enable: bool,
+    *,
+    unit_dir=SYSTEMD_USER_DIR,
+    python_exe=sys.executable,
+    run_systemctl=True,
+) -> tuple[bool, str]:
+    """Install/enable or remove/disable the hourly user systemd timer."""
+    unit_path = Path(unit_dir)
+    service_path = unit_path / "anidm-sync.service"
+    timer_path = unit_path / "anidm-sync.timer"
+
+    if enable:
+        try:
+            unit_path.mkdir(parents=True, exist_ok=True)
+            service, timer = render_systemd_units(python_exe)
+            service_path.write_text(service, encoding="utf-8")
+            timer_path.write_text(timer, encoding="utf-8")
+        except OSError as exc:
+            return False, str(exc)
+
+        if run_systemctl:
+            try:
+                result = _run_systemctl(["daemon-reload"])
+                if getattr(result, "returncode", 1) != 0:
+                    return False, _result_stderr(
+                        result, "systemctl --user daemon-reload failed"
+                    )
+                result = _run_systemctl(
+                    ["enable", "--now", "anidm-sync.timer"]
+                )
+                if getattr(result, "returncode", 1) != 0:
+                    return False, _result_stderr(
+                        result, "systemctl --user enable failed"
+                    )
+            except (FileNotFoundError, OSError):
+                pass
+        return True, "Hourly background sync enabled"
+
+    if run_systemctl:
+        try:
+            _run_systemctl(["disable", "--now", "anidm-sync.timer"])
+        except (FileNotFoundError, OSError):
+            pass
+    for path in (service_path, timer_path):
+        try:
+            if path.exists():
+                path.unlink()
+        except OSError:
+            pass
+    if run_systemctl:
+        try:
+            _run_systemctl(["daemon-reload"])
+        except (FileNotFoundError, OSError):
+            pass
+    return True, "Background sync disabled"
 
 
 def main(argv=None):

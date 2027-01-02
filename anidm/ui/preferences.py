@@ -9,6 +9,7 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Adw, Gio, GLib, Gtk
 
+from ..anilist_sync import AniListSyncClient
 from ..config import (
     MAX_CONCURRENT_MAX,
     MAX_CONCURRENT_MIN,
@@ -20,6 +21,7 @@ from ..config import (
     VALID_QUALITIES,
 )
 from ..jellyfin_sync import JellyfinClient
+from ..sync import is_systemd_timer_enabled, set_systemd_timer_enabled
 
 LAYOUT_LABELS = ("Jellyfin (Shows / Movies)", "Flat (One folder per title)")
 AUDIO_LABELS = ("Japanese (Sub)", "English (Dub)")
@@ -135,6 +137,22 @@ class PreferencesDialog(Adw.PreferencesDialog):
         self.auto_sync_row.connect("notify::active", self._on_auto_sync_changed)
         play_group.add(self.auto_sync_row)
 
+        self._syncing_timer_toggle = False
+        timer_enabled = is_systemd_timer_enabled()
+        self.systemd_timer_row = Adw.SwitchRow(
+            title="Hourly background sync (systemd)",
+            subtitle=(
+                "Enabled via ~/.config/systemd/user/anidm-sync.timer"
+                if timer_enabled
+                else "Install a systemd user timer to download new tracked episodes hourly"
+            ),
+            active=timer_enabled,
+        )
+        self.systemd_timer_row.connect(
+            "notify::active", self._on_systemd_timer_changed
+        )
+        play_group.add(self.systemd_timer_row)
+
         self.player_mode_row = Adw.ComboRow(
             title="Video Player",
             model=Gtk.StringList.new(list(PLAYER_LABELS)),
@@ -236,6 +254,46 @@ class PreferencesDialog(Adw.PreferencesDialog):
 
         page.add(jf_group)
 
+        al_group = Adw.PreferencesGroup(
+            title="AniList Account Sync",
+            description="Sync watched episode progress and Plan to Watch bookmarks with your AniList profile using a personal access token.",
+        )
+
+        self.al_enable_row = Adw.SwitchRow(
+            title="Enable AniList sync",
+            subtitle="Push watched episodes and sync Plan to Watch list automatically",
+            active=cfg.anilist_sync_enabled,
+        )
+        self.al_enable_row.connect("notify::active", self._on_al_enable_changed)
+        al_group.add(self.al_enable_row)
+
+        self.al_token_row = Adw.PasswordEntryRow(title="AniList Access Token")
+        self.al_token_row.set_text(cfg.anilist_token or "")
+        self.al_token_row.connect("changed", self._on_al_token_changed)
+        al_group.add(self.al_token_row)
+
+        self.al_status_row = Adw.ActionRow(
+            title="Account",
+            subtitle=(
+                f"Connected as {cfg.anilist_username}"
+                if cfg.anilist_username
+                else "Not connected yet"
+            ),
+        )
+        self.al_test_btn = Gtk.Button(label="Test &amp; Connect")
+        self.al_test_btn.set_valign(Gtk.Align.CENTER)
+        self.al_test_btn.connect("clicked", self._on_al_test)
+        self.al_status_row.add_suffix(self.al_test_btn)
+
+        self.al_sync_btn = Gtk.Button(label="Sync Bookmarks")
+        self.al_sync_btn.add_css_class("suggested-action")
+        self.al_sync_btn.set_valign(Gtk.Align.CENTER)
+        self.al_sync_btn.connect("clicked", self._on_al_sync_now)
+        self.al_status_row.add_suffix(self.al_sync_btn)
+        al_group.add(self.al_status_row)
+
+        page.add(al_group)
+
         watch_group = Adw.PreferencesGroup(
             title="Continue Watching &amp; History",
             description="Tracks playback automatically from MPRIS-compatible players like mpv and VLC.",
@@ -331,6 +389,35 @@ class PreferencesDialog(Adw.PreferencesDialog):
     def _on_auto_sync_changed(self, row, _pspec):
         self.window.update_config(auto_sync_tracked_on_launch=row.get_active())
 
+    def _on_systemd_timer_changed(self, row, _pspec):
+        if self._syncing_timer_toggle:
+            return
+        want = row.get_active()
+        row.set_sensitive(False)
+        row.set_subtitle("Updating systemd user timer…")
+
+        def worker():
+            ok, msg = set_systemd_timer_enabled(want)
+            GLib.idle_add(self._on_systemd_timer_done, want, ok, msg)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_systemd_timer_done(self, want, ok, msg):
+        self.systemd_timer_row.set_sensitive(True)
+        if ok:
+            self.systemd_timer_row.set_subtitle(
+                "Enabled via ~/.config/systemd/user/anidm-sync.timer"
+                if want
+                else "Background timer removed"
+            )
+            self.window.toasts.add_toast(Adw.Toast(title=msg))
+        else:
+            self._syncing_timer_toggle = True
+            self.systemd_timer_row.set_active(not want)
+            self._syncing_timer_toggle = False
+            self.systemd_timer_row.set_subtitle(f"Error: {msg}")
+        return False
+
     def _on_player_mode_changed(self, row, _pspec):
         idx = row.get_selected()
         if 0 <= idx < len(VALID_PLAYER_MODES):
@@ -396,6 +483,45 @@ class PreferencesDialog(Adw.PreferencesDialog):
         if not self.window.config.jellyfin_sync_enabled:
             self.jf_enable_row.set_active(True)
         self.window.sync_jellyfin_pull(silent=False)
+
+    def _on_al_enable_changed(self, row, _pspec):
+        self.window.update_config(anilist_sync_enabled=row.get_active())
+
+    def _on_al_token_changed(self, row):
+        self.window.update_config(anilist_token=row.get_text().strip())
+
+    def _on_al_test(self, _btn):
+        token = self.al_token_row.get_text().strip()
+        if not token:
+            self.al_status_row.set_subtitle("Enter an AniList Access Token first")
+            return
+        self.al_test_btn.set_sensitive(False)
+        self.al_status_row.set_subtitle("Connecting to AniList…")
+
+        def worker():
+            client = AniListSyncClient(token)
+            ok, msg, uid = client.test_connection()
+            GLib.idle_add(self._on_al_test_done, ok, msg, uid)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_al_test_done(self, ok, msg, uid):
+        self.al_test_btn.set_sensitive(True)
+        if ok:
+            self.window.update_config(
+                anilist_token=self.al_token_row.get_text().strip(),
+                anilist_username=msg,
+                anilist_user_id=uid,
+            )
+            self.al_status_row.set_subtitle(f"Connected as {msg}")
+        else:
+            self.al_status_row.set_subtitle(f"Failed: {msg}")
+        return False
+
+    def _on_al_sync_now(self, _btn):
+        if not self.window.config.anilist_sync_enabled:
+            self.al_enable_row.set_active(True)
+        self.window.sync_anilist_bookmarks(silent=False)
 
     def _on_track_watch_changed(self, row, _pspec):
         self.window.update_config(track_watch_history=row.get_active())

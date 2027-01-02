@@ -1,0 +1,49 @@
+pkgname=anidm
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Native GTK4 / libadwaita anime discovery, streaming, and Jellyfin-ready download manager"
+arch=('any')
+url="https://github.com/saka-p/anidm"
+license=('MIT')
+depends=(
+    'python'
+    'python-gobject'
+    'gtk4'
+    'libadwaita'
+    'python-curl_cffi'
+    'python-pycryptodomex'
+    'python-numpy'
+    'yt-dlp'
+)
+optdepends=(
+    'mpv: recommended player with Skip Intro / Auto-Skip support'
+    'vlc: alternate video player'
+    'ffmpeg: lossless Jellyfin MP4 chapter embedding and subtitle muxing'
+    'chromaprint: offline cross-episode intro/outro audio fingerprinting (fpcalc)'
+    'podman: FlareSolverr container for animepahe backend'
+)
+makedepends=(
+    'python-build'
+    'python-installer'
+    'python-setuptools'
+    'python-wheel'
+)
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cd "$srcdir/$pkgname-$pkgver"
+    python -m build --wheel --no-isolation
+}
+
+package() {
+    cd "$srcdir/$pkgname-$pkgver"
+    python -m installer --destdir="$pkgdir" dist/*.whl
+    install -Dm644 anidm/data/icons/com.saka.anidm.svg \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/com.saka.anidm.svg"
+    install -Dm644 com.saka.anidm.desktop \
+        "$pkgdir/usr/share/applications/com.saka.anidm.desktop"
+    sed -i 's|^Exec=.*|Exec=anidm|' \
+        "$pkgdir/usr/share/applications/com.saka.anidm.desktop"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -60,6 +60,10 @@ class TestAppConfig(unittest.TestCase):
         self.assertEqual(cfg.jellyfin_api_key, "")
         self.assertEqual(cfg.jellyfin_user_id, "")
         self.assertTrue(cfg.auto_sync_tracked_on_launch)
+        self.assertFalse(cfg.anilist_sync_enabled)
+        self.assertEqual(cfg.anilist_token, "")
+        self.assertEqual(cfg.anilist_username, "")
+        self.assertEqual(cfg.anilist_user_id, 0)
 
     def test_library_path_obj_expands_tilde(self):
         cfg = AppConfig(library_dir="~/Videos/ani-dm")
@@ -113,6 +117,10 @@ class TestLoadSaveConfig(unittest.TestCase):
             jellyfin_api_key="secret-key",
             jellyfin_user_id="user-1",
             auto_sync_tracked_on_launch=False,
+            anilist_sync_enabled=True,
+            anilist_token="tok-abc",
+            anilist_username="saka",
+            anilist_user_id=4242,
         )
         save_config(cfg, self.path)
         self.assertEqual(load_config(self.path), cfg)
@@ -151,6 +159,15 @@ class TestLoadSaveConfig(unittest.TestCase):
                 {"auto_sync_tracked_on_launch": 1},
                 {"auto_sync_tracked_on_launch": True},
             ),
+            (
+                {"anilist_sync_enabled": "yes"},
+                {"anilist_sync_enabled": False},
+            ),
+            ({"anilist_token": 123}, {"anilist_token": ""}),
+            ({"anilist_username": None}, {"anilist_username": ""}),
+            ({"anilist_user_id": -5}, {"anilist_user_id": 0}),
+            ({"anilist_user_id": True}, {"anilist_user_id": 0}),
+            ({"anilist_user_id": "99"}, {"anilist_user_id": 0}),
         ]
         for raw, expected in cases:
             self.path.write_text(json.dumps(raw), encoding="utf-8")
@@ -180,6 +197,10 @@ class TestLoadSaveConfig(unittest.TestCase):
             AppConfig(max_concurrent_downloads=True),
             AppConfig(jellyfin_sync_enabled="yes"),
             AppConfig(auto_sync_tracked_on_launch=1),
+            AppConfig(anilist_sync_enabled="yes"),
+            AppConfig(anilist_user_id=-1),
+            AppConfig(anilist_user_id=True),
+            AppConfig(anilist_user_id="42"),
         ]
         for cfg in bad_cfgs:
             with self.assertRaises(ValueError):
