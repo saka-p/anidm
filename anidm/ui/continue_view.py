@@ -639,7 +639,9 @@ class ContinueView(Gtk.Box):
                 cover_url=item.info.cover_url,
                 banner_url=getattr(item.info, "banner_url", None),
             )
-        self.window.watch_store.set_watched(item.watch_key, True)
+        entry = self.window.watch_store.set_watched(item.watch_key, True)
+        if hasattr(self.window, "push_jellyfin_watch"):
+            self.window.push_jellyfin_watch(entry)
         self.refresh()
         self.window.home.refresh_continue_shelf()
 

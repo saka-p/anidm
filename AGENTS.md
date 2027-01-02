@@ -11,10 +11,14 @@ Shared engineering guide for AI agents maintaining `anidm` (GTK4/libadwaita anim
 ## Architecture Map
 
 - `anidm/gui.py`: Entrypoint for `python3 -m anidm.gui` (re-exports UI classes from `anidm/ui/`).
-- `anidm/ui/`: GTK4/Adw UI package (`window.py`, `home_view.py`, `continue_view.py`, `library_view.py`, `episode_page.py`, `picker_page.py`, `queue_popover.py`, `preferences.py`, `widgets.py`).
-- `anidm/config.py`: Atomic JSON app settings (`~/.config/ani-dm/config.json`) for library dir, layout (`jellyfin` | `flat`), audio default, player mode/command, and delete confirmation.
+- `anidm/ui/`: GTK4/Adw UI package (`window.py`, `home_view.py`, `continue_view.py`, `search_view.py`, `library_view.py`, `episode_page.py`, `picker_page.py`, `queue_popover.py`, `preferences.py`, `widgets.py`).
+- `anidm/data/style.css`: External GTK4/libadwaita stylesheet loaded at startup.
+- `anidm/config.py`: Atomic JSON app settings (`~/.config/ani-dm/config.json`) for library dir, layout (`jellyfin` | `flat`), audio/quality defaults, backend fallback, concurrency, intro skipper, Jellyfin sync, player mode/command, and delete confirmation.
 - `anidm/library.py`: Single source of truth for library paths (`library_root`, `library_path`, `season_episode_number`), `.anidm.json` sidecar read/write, and read-only `scan_library()` (supports both `jellyfin` and `flat` layouts).
 - `anidm/bookmarks.py`: Thread-safe atomic JSON store (`~/.local/share/ani-dm/bookmarks.json`) for "Plan to Watch" bookmarked `AnimeInfo` entries.
+- `anidm/tracked.py`: Thread-safe atomic JSON store (`~/.local/share/ani-dm/tracked.json`) for shows enabled for Auto-Download New Episodes.
+- `anidm/jellyfin_sync.py`: Two-way Jellyfin REST watch-state sync client (`test_connection`, `pull_watch_state`, `push_entry`, `trigger_library_scan`).
+- `anidm/sync.py`: Headless auto-download sync engine & CLI (`python3 -m anidm.sync`, `--dry-run`, `--print-systemd`).
 - `anidm/chapters.py`: Lossless `ffmpeg` MP4 chapter reader/embedder writing Jellyfin-compatible `Intro` / `Outro` chapters (`FFMETADATA1` + `-c copy`).
 - `anidm/intro_detect.py`: Cross-episode Chromaprint (`fpcalc` + NumPy) intro/outro audio fingerprinter with AniSkip v2 fallback and chapter-first `lookup_skip_times()`.
 - `anidm/data/mpv/anidm_skip.lua`: Bundled `mpv` Lua script rendering a clickable / `[Tab]` Skip Intro/Outro pill or auto-skipping segments from embedded chapters or AniSkip timestamps.

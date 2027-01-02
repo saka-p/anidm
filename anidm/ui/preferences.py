@@ -1,5 +1,7 @@
 """Preferences dialog (Adw.PreferencesDialog) wired to AppConfig."""
 
+import threading
+
 import gi
 
 gi.require_version("Gtk", "4.0")
@@ -8,15 +10,20 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gio, GLib, Gtk
 
 from ..config import (
+    MAX_CONCURRENT_MAX,
+    MAX_CONCURRENT_MIN,
     VALID_AUDIO,
     VALID_BACKENDS,
     VALID_INTRO_SKIP_MODES,
     VALID_LAYOUTS,
     VALID_PLAYER_MODES,
+    VALID_QUALITIES,
 )
+from ..jellyfin_sync import JellyfinClient
 
 LAYOUT_LABELS = ("Jellyfin (Shows / Movies)", "Flat (One folder per title)")
 AUDIO_LABELS = ("Japanese (Sub)", "English (Dub)")
+QUALITY_LABELS = ("Best Available", "1080p", "720p", "480p")
 PLAYER_LABELS = ("System Default", "Custom Command")
 BACKEND_LABELS = ("Animepahe", "ani-cli (Fast, no FlareSolverr)")
 INTRO_SKIP_LABELS = (
@@ -68,7 +75,7 @@ class PreferencesDialog(Adw.PreferencesDialog):
         play_group = Adw.PreferencesGroup(title="Playback &amp; Downloads")
 
         self.backend_row = Adw.ComboRow(
-            title="Download Source",
+            title="Primary Source",
             model=Gtk.StringList.new(list(BACKEND_LABELS)),
         )
         self.backend_row.set_selected(
@@ -78,6 +85,14 @@ class PreferencesDialog(Adw.PreferencesDialog):
         )
         self.backend_row.connect("notify::selected", self._on_backend_changed)
         play_group.add(self.backend_row)
+
+        self.fallback_row = Adw.SwitchRow(
+            title="Auto-fallback to secondary source",
+            subtitle="Try the alternate backend automatically when a show or mirror fails",
+            active=cfg.auto_fallback_backend,
+        )
+        self.fallback_row.connect("notify::active", self._on_fallback_changed)
+        play_group.add(self.fallback_row)
 
         self.audio_row = Adw.ComboRow(
             title="Preferred Audio",
@@ -90,6 +105,35 @@ class PreferencesDialog(Adw.PreferencesDialog):
         )
         self.audio_row.connect("notify::selected", self._on_audio_changed)
         play_group.add(self.audio_row)
+
+        self.quality_row = Adw.ComboRow(
+            title="Preferred Quality",
+            model=Gtk.StringList.new(list(QUALITY_LABELS)),
+        )
+        self.quality_row.set_selected(
+            VALID_QUALITIES.index(cfg.quality_default)
+            if cfg.quality_default in VALID_QUALITIES
+            else 0
+        )
+        self.quality_row.connect("notify::selected", self._on_quality_changed)
+        play_group.add(self.quality_row)
+
+        self.concurrent_row = Adw.SpinRow.new_with_range(
+            MAX_CONCURRENT_MIN, MAX_CONCURRENT_MAX, 1
+        )
+        self.concurrent_row.set_title("Concurrent downloads")
+        self.concurrent_row.set_subtitle("Number of episodes to download at the same time")
+        self.concurrent_row.set_value(cfg.max_concurrent_downloads)
+        self.concurrent_row.connect("notify::value", self._on_concurrent_changed)
+        play_group.add(self.concurrent_row)
+
+        self.auto_sync_row = Adw.SwitchRow(
+            title="Auto-download tracked shows on launch",
+            subtitle="Check shows marked Auto-Download for newly aired episodes when Ani-dm opens",
+            active=cfg.auto_sync_tracked_on_launch,
+        )
+        self.auto_sync_row.connect("notify::active", self._on_auto_sync_changed)
+        play_group.add(self.auto_sync_row)
 
         self.player_mode_row = Adw.ComboRow(
             title="Video Player",
@@ -146,6 +190,51 @@ class PreferencesDialog(Adw.PreferencesDialog):
         intro_group.add(self.embed_chapters_row)
 
         page.add(intro_group)
+
+        jf_group = Adw.PreferencesGroup(
+            title="Jellyfin Server Sync",
+            description="Two-way watch history sync with your Jellyfin server (generate an API key in Jellyfin Dashboard -> API Keys).",
+        )
+
+        self.jf_enable_row = Adw.SwitchRow(
+            title="Enable Jellyfin watch sync",
+            subtitle="Keep Continue Watching &amp; watched marks synced between Ani-dm and TV/Jellyfin",
+            active=cfg.jellyfin_sync_enabled,
+        )
+        self.jf_enable_row.connect("notify::active", self._on_jf_enable_changed)
+        jf_group.add(self.jf_enable_row)
+
+        self.jf_url_row = Adw.EntryRow(title="Server URL (e.g. http://localhost:8096)")
+        self.jf_url_row.set_text(cfg.jellyfin_url or "")
+        self.jf_url_row.connect("changed", self._on_jf_url_changed)
+        jf_group.add(self.jf_url_row)
+
+        self.jf_key_row = Adw.PasswordEntryRow(title="API Key")
+        self.jf_key_row.set_text(cfg.jellyfin_api_key or "")
+        self.jf_key_row.connect("changed", self._on_jf_key_changed)
+        jf_group.add(self.jf_key_row)
+
+        self.jf_status_row = Adw.ActionRow(
+            title="Connection",
+            subtitle=(
+                f"Connected (user ID: {cfg.jellyfin_user_id[:8]}…)"
+                if cfg.jellyfin_user_id
+                else "Not tested yet"
+            ),
+        )
+        self.jf_test_btn = Gtk.Button(label="Test &amp; Connect")
+        self.jf_test_btn.set_valign(Gtk.Align.CENTER)
+        self.jf_test_btn.connect("clicked", self._on_jf_test)
+        self.jf_status_row.add_suffix(self.jf_test_btn)
+
+        self.jf_sync_btn = Gtk.Button(label="Sync Now")
+        self.jf_sync_btn.add_css_class("suggested-action")
+        self.jf_sync_btn.set_valign(Gtk.Align.CENTER)
+        self.jf_sync_btn.connect("clicked", self._on_jf_sync_now)
+        self.jf_status_row.add_suffix(self.jf_sync_btn)
+        jf_group.add(self.jf_status_row)
+
+        page.add(jf_group)
 
         watch_group = Adw.PreferencesGroup(
             title="Continue Watching &amp; History",
@@ -223,10 +312,24 @@ class PreferencesDialog(Adw.PreferencesDialog):
         if 0 <= idx < len(VALID_BACKENDS):
             self.window.update_config(backend=VALID_BACKENDS[idx])
 
+    def _on_fallback_changed(self, row, _pspec):
+        self.window.update_config(auto_fallback_backend=row.get_active())
+
     def _on_audio_changed(self, row, _pspec):
         idx = row.get_selected()
         if 0 <= idx < len(VALID_AUDIO):
             self.window.update_config(audio_default=VALID_AUDIO[idx])
+
+    def _on_quality_changed(self, row, _pspec):
+        idx = row.get_selected()
+        if 0 <= idx < len(VALID_QUALITIES):
+            self.window.update_config(quality_default=VALID_QUALITIES[idx])
+
+    def _on_concurrent_changed(self, row, _pspec):
+        self.window.update_config(max_concurrent_downloads=int(row.get_value()))
+
+    def _on_auto_sync_changed(self, row, _pspec):
+        self.window.update_config(auto_sync_tracked_on_launch=row.get_active())
 
     def _on_player_mode_changed(self, row, _pspec):
         idx = row.get_selected()
@@ -248,6 +351,51 @@ class PreferencesDialog(Adw.PreferencesDialog):
 
     def _on_embed_chapters_changed(self, row, _pspec):
         self.window.update_config(embed_intro_chapters=row.get_active())
+
+    def _on_jf_enable_changed(self, row, _pspec):
+        self.window.update_config(jellyfin_sync_enabled=row.get_active())
+
+    def _on_jf_url_changed(self, row):
+        self.window.update_config(jellyfin_url=row.get_text().strip())
+
+    def _on_jf_key_changed(self, row):
+        self.window.update_config(jellyfin_api_key=row.get_text().strip())
+
+    def _on_jf_test(self, _btn):
+        url = self.jf_url_row.get_text().strip()
+        key = self.jf_key_row.get_text().strip()
+        if not url or not key:
+            self.jf_status_row.set_subtitle("Enter Server URL and API Key first")
+            return
+        self.jf_test_btn.set_sensitive(False)
+        self.jf_status_row.set_subtitle("Connecting…")
+
+        def worker():
+            client = JellyfinClient(url, key)
+            ok, msg, users = client.test_connection()
+            GLib.idle_add(self._on_jf_test_done, ok, msg, users)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_jf_test_done(self, ok, msg, users):
+        self.jf_test_btn.set_sensitive(True)
+        if ok:
+            uid, uname = users[0] if users else ("", "")
+            self.window.update_config(
+                jellyfin_url=self.jf_url_row.get_text().strip(),
+                jellyfin_api_key=self.jf_key_row.get_text().strip(),
+                jellyfin_user_id=uid,
+            )
+            label = f"Connected to {msg}" + (f" ({uname})" if uname else "")
+            self.jf_status_row.set_subtitle(label)
+        else:
+            self.jf_status_row.set_subtitle(f"Failed: {msg}")
+        return False
+
+    def _on_jf_sync_now(self, _btn):
+        if not self.window.config.jellyfin_sync_enabled:
+            self.jf_enable_row.set_active(True)
+        self.window.sync_jellyfin_pull(silent=False)
 
     def _on_track_watch_changed(self, row, _pspec):
         self.window.update_config(track_watch_history=row.get_active())

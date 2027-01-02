@@ -6,10 +6,13 @@ from unittest import mock
 
 from anidm.config import (
     DEFAULT_CONFIG_PATH,
+    MAX_CONCURRENT_MAX,
+    MAX_CONCURRENT_MIN,
     VALID_AUDIO,
     VALID_BACKENDS,
     VALID_LAYOUTS,
     VALID_PLAYER_MODES,
+    VALID_QUALITIES,
     AppConfig,
     load_config,
     save_config,
@@ -46,6 +49,17 @@ class TestAppConfig(unittest.TestCase):
         self.assertTrue(cfg.show_continue_on_home)
         self.assertEqual(cfg.intro_skip_mode, "prompt")
         self.assertTrue(cfg.embed_intro_chapters)
+
+    def test_defaults_for_new_settings(self):
+        cfg = AppConfig()
+        self.assertEqual(cfg.quality_default, "best")
+        self.assertTrue(cfg.auto_fallback_backend)
+        self.assertEqual(cfg.max_concurrent_downloads, 1)
+        self.assertFalse(cfg.jellyfin_sync_enabled)
+        self.assertEqual(cfg.jellyfin_url, "")
+        self.assertEqual(cfg.jellyfin_api_key, "")
+        self.assertEqual(cfg.jellyfin_user_id, "")
+        self.assertTrue(cfg.auto_sync_tracked_on_launch)
 
     def test_library_path_obj_expands_tilde(self):
         cfg = AppConfig(library_dir="~/Videos/ani-dm")
@@ -88,6 +102,89 @@ class TestLoadSaveConfig(unittest.TestCase):
         self.assertEqual(load_config(self.path).watched_threshold, 75)
         self.assertEqual(load_config(self.path).resume_min_seconds, 10)
         self.assertFalse(load_config(self.path).show_continue_on_home)
+
+    def test_new_settings_roundtrip(self):
+        cfg = AppConfig(
+            quality_default="720p",
+            auto_fallback_backend=False,
+            max_concurrent_downloads=3,
+            jellyfin_sync_enabled=True,
+            jellyfin_url="http://jellyfin:8096",
+            jellyfin_api_key="secret-key",
+            jellyfin_user_id="user-1",
+            auto_sync_tracked_on_launch=False,
+        )
+        save_config(cfg, self.path)
+        self.assertEqual(load_config(self.path), cfg)
+
+    def test_quality_fallback_concurrency_and_jellyfin_load_validation(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        cases = [
+            ({"quality_default": "4k"}, {"quality_default": "best"}),
+            ({"quality_default": 720}, {"quality_default": "best"}),
+            ({"auto_fallback_backend": "no"}, {"auto_fallback_backend": True}),
+            ({"auto_fallback_backend": 0}, {"auto_fallback_backend": True}),
+            (
+                {"max_concurrent_downloads": 0},
+                {"max_concurrent_downloads": 1},
+            ),
+            (
+                {"max_concurrent_downloads": 9},
+                {"max_concurrent_downloads": 3},
+            ),
+            (
+                {"max_concurrent_downloads": "2"},
+                {"max_concurrent_downloads": 1},
+            ),
+            (
+                {"max_concurrent_downloads": True},
+                {"max_concurrent_downloads": 1},
+            ),
+            (
+                {"jellyfin_sync_enabled": "yes"},
+                {"jellyfin_sync_enabled": False},
+            ),
+            ({"jellyfin_url": 123}, {"jellyfin_url": ""}),
+            ({"jellyfin_api_key": None}, {"jellyfin_api_key": ""}),
+            ({"jellyfin_user_id": []}, {"jellyfin_user_id": ""}),
+            (
+                {"auto_sync_tracked_on_launch": 1},
+                {"auto_sync_tracked_on_launch": True},
+            ),
+        ]
+        for raw, expected in cases:
+            self.path.write_text(json.dumps(raw), encoding="utf-8")
+            got = load_config(self.path)
+            for key, value in expected.items():
+                self.assertEqual(
+                    getattr(got, key), value, msg=f"{raw} -> {key}"
+                )
+
+    def test_save_accepts_quality_values_and_concurrency_bounds(self):
+        for quality in VALID_QUALITIES:
+            for count in (MAX_CONCURRENT_MIN, MAX_CONCURRENT_MAX):
+                cfg = AppConfig(
+                    quality_default=quality,
+                    max_concurrent_downloads=count,
+                )
+                save_config(cfg, self.path)
+                self.assertEqual(load_config(self.path), cfg)
+
+    def test_save_validates_new_settings(self):
+        bad_cfgs = [
+            AppConfig(quality_default="4k"),
+            AppConfig(auto_fallback_backend="yes"),
+            AppConfig(max_concurrent_downloads=0),
+            AppConfig(max_concurrent_downloads=4),
+            AppConfig(max_concurrent_downloads="2"),
+            AppConfig(max_concurrent_downloads=True),
+            AppConfig(jellyfin_sync_enabled="yes"),
+            AppConfig(auto_sync_tracked_on_launch=1),
+        ]
+        for cfg in bad_cfgs:
+            with self.assertRaises(ValueError):
+                save_config(cfg, self.path)
+        self.assertFalse(self.path.exists())
 
     def test_watch_fields_clamp_and_fallback(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)

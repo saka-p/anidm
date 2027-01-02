@@ -38,6 +38,8 @@ class EpisodePage(Adw.NavigationPage):
         self.window = window
         self.info = info
         self.anime = anime
+        self._active_backend = window.backend
+        self._updating_source_dd = False
         self._ep_meta = {}
         self._chapter_cache = {}
         self._detecting_intros = False
@@ -65,6 +67,13 @@ class EpisodePage(Adw.NavigationPage):
         self.pick_btn.add_css_class("flat")
         self.pick_btn.connect("clicked", self._on_pick)
         header.pack_end(self.pick_btn)
+
+        self._source_names = ["ani-cli", "animepahe"]
+        self.source_dd = Gtk.DropDown.new_from_strings(["ani-cli", "Animepahe"])
+        self.source_dd.set_tooltip_text("Switch episode source for this show")
+        self._sync_source_dd()
+        self.source_dd.connect("notify::selected", self._on_source_changed)
+        header.pack_end(self.source_dd)
 
         self.stack = Gtk.Stack()
 
@@ -188,6 +197,20 @@ class EpisodePage(Adw.NavigationPage):
         self.bookmark_btn.connect("clicked", self._on_toggle_bookmark)
         hero_actions.append(self.bookmark_btn)
         self._sync_bookmark_btn()
+
+        self._track_icon = Gtk.Image(icon_name="emblem-synchronizing-symbolic")
+        self._track_lbl = Gtk.Label(label="Auto-Download")
+        tr_inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        tr_inner.append(self._track_icon)
+        tr_inner.append(self._track_lbl)
+        self.track_btn = Gtk.Button()
+        self.track_btn.set_child(tr_inner)
+        self.track_btn.add_css_class("pill")
+        self.track_btn.add_css_class("bookmark-btn")
+        self.track_btn.set_tooltip_text("Automatically download newly aired episodes")
+        self.track_btn.connect("clicked", self._on_toggle_tracked)
+        hero_actions.append(self.track_btn)
+        self._sync_track_btn()
 
         self.match_label = Gtk.Label()
         self.match_label.add_css_class("detail-sub")
@@ -396,6 +419,44 @@ class EpisodePage(Adw.NavigationPage):
         self.window.toggle_bookmark(self.info)
         self._sync_bookmark_btn()
 
+    def _sync_track_btn(self):
+        aid = getattr(self.info, "anilist_id", None)
+        if not aid or not hasattr(self.window, "tracked"):
+            self.track_btn.set_visible(False)
+            return
+        self.track_btn.set_visible(True)
+        tracked = self.window.tracked.is_tracked(aid)
+        if tracked:
+            self._track_lbl.set_label("Auto-Downloading")
+            self.track_btn.add_css_class("bookmark-btn-active")
+        else:
+            self._track_lbl.set_label("Auto-Download")
+            self.track_btn.remove_css_class("bookmark-btn-active")
+
+    def _on_toggle_tracked(self, _btn):
+        self.window.toggle_tracked(self.info)
+        self._sync_track_btn()
+
+    def _sync_source_dd(self):
+        self._updating_source_dd = True
+        try:
+            name = getattr(self._active_backend, "name", "animepahe")
+            idx = self._source_names.index(name) if name in self._source_names else 0
+            self.source_dd.set_selected(idx)
+        finally:
+            self._updating_source_dd = False
+
+    def _on_source_changed(self, dd, _pspec):
+        if self._updating_source_dd:
+            return
+        idx = dd.get_selected()
+        if 0 <= idx < len(self._source_names):
+            chosen_name = self._source_names[idx]
+            backend = self.window._backends.get(chosen_name)
+            if backend is not None and backend is not self._active_backend:
+                self._active_backend = backend
+                self.reload_for_backend(keep_source=True)
+
     def _load_detail_images(self):
         cover_url = self.info.cover_url_large or self.info.cover_url
         if cover_url:
@@ -432,6 +493,7 @@ class EpisodePage(Adw.NavigationPage):
                 self.info.banner_url = resolved.banner_url
             self._load_detail_images()
             self._sync_bookmark_btn()
+            self._sync_track_btn()
             if not self.info.description and resolved.description:
                 self.info.description = resolved.description
                 self.synopsis.set_markup(self._clean_summary(resolved.description))
@@ -469,7 +531,7 @@ class EpisodePage(Adw.NavigationPage):
         if m is not None:
             return m
         # Handle absolute numbering (e.g. eps 39..50 mapped to season 1..12)
-        entry_min = getattr(self.window.backend, "_entry_min", None)
+        entry_min = getattr(self._active_backend, "_entry_min", None)
         base_min = entry_min.get(self.anime.title) if (entry_min and self.anime) else None
         if base_min is None:
             nums = []
@@ -553,7 +615,8 @@ class EpisodePage(Adw.NavigationPage):
     def _on_relation_clicked(self, _btn, rel_info):
         self.window.navview.push(EpisodePage(self.window, rel_info))
 
-    def _match_anime(self, info):
+    def _match_anime(self, info, backend=None):
+        backend = backend or self._active_backend
         want_year = info.year
         want_season = (info.season or "").lower()
         target_norms = [norm_title(t) for t in (info.english, info.romaji, info.title) if t]
@@ -567,7 +630,7 @@ class EpisodePage(Adw.NavigationPage):
                 queries.append(title)
         for title in queries:
             try:
-                results = self.window.backend.search(title)
+                results = backend.search(title)
             except Exception:
                 continue
             for r in results:
@@ -604,16 +667,29 @@ class EpisodePage(Adw.NavigationPage):
         return None
 
     def _load(self):
-        try:
-            anime = self._match_anime(self.info)
-            if anime is None:
-                GLib.idle_add(self._on_error, f"Not found on {self.window.backend.name}.")
+        primary = self._active_backend
+        other_name = "animepahe" if primary.name == "ani-cli" else "ani-cli"
+        fallback = self.window._backends.get(other_name)
+        candidates = [primary]
+        if self.window.config.auto_fallback_backend and fallback is not None and fallback is not primary:
+            candidates.append(fallback)
+
+        last_err = None
+        for idx, backend in enumerate(candidates):
+            try:
+                anime = self._match_anime(self.info, backend=backend)
+                if anime is None:
+                    last_err = f"Not found on {backend.name}."
+                    continue
+                episodes = backend.list_episodes(anime)
+                if not episodes and idx + 1 < len(candidates):
+                    last_err = f"No episodes on {backend.name}."
+                    continue
+                GLib.idle_add(self._on_loaded, anime, episodes, backend)
                 return
-            episodes = self.window.backend.list_episodes(anime)
-        except Exception as e:
-            GLib.idle_add(self._on_error, str(e))
-            return
-        GLib.idle_add(self._on_loaded, anime, episodes)
+            except Exception as e:
+                last_err = str(e)
+        GLib.idle_add(self._on_error, last_err or f"Not found on {primary.name}.")
 
     def _make_episode_card(self, ep):
         card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
@@ -809,10 +885,13 @@ class EpisodePage(Adw.NavigationPage):
             return
         self._on_row_play(card._play_btn, card._episode)
 
-    def _on_loaded(self, anime, episodes):
+    def _on_loaded(self, anime, episodes, used_backend=None):
         self._clear_list()
+        if used_backend is not None and used_backend is not self._active_backend:
+            self._active_backend = used_backend
+            self._sync_source_dd()
         self.anime = anime
-        self.match_label.set_text(f"{self.window.backend.name} · {anime.title}")
+        self.match_label.set_text(f"{self._active_backend.name} · {anime.title}")
 
         for ep in episodes:
             self.listbox.append(self._make_episode_card(ep))
@@ -836,7 +915,7 @@ class EpisodePage(Adw.NavigationPage):
             row = row.get_next_sibling()
 
     def _ep_path(self, ep):
-        return self.window.backend.library_path(
+        return self._active_backend.library_path(
             self.anime,
             ep,
             self.window.library_dir,
@@ -907,7 +986,9 @@ class EpisodePage(Adw.NavigationPage):
         write_sidecar(season_dir, self.info)
         for row in selected_rows:
             row._check.set_active(False)
-            self.window.manager.enqueue(self.anime, row._episode)
+            self.window.manager.enqueue(
+                self.anime, row._episode, backend=self._active_backend
+            )
         self._update_download_btn()
 
     def _make_episode_menu(self, ep, downloaded, watched=False, trackable=False):
@@ -1102,7 +1183,7 @@ class EpisodePage(Adw.NavigationPage):
         if self._ep_path(ep).exists():
             self._play_episode(ep)
             return
-        if getattr(self.window.backend, "supports_streaming", False):
+        if getattr(self._active_backend, "supports_streaming", False):
             self._stream_episode(ep, btn)
 
     def _on_primary_play(self, _btn):
@@ -1120,7 +1201,7 @@ class EpisodePage(Adw.NavigationPage):
         btn.set_child(spinner)
         anime = self.anime
         info = self.info
-        backend = self.window.backend
+        backend = self._active_backend
         cfg = self.window.config
         skey = self._stream_watch_key(ep)
         start_sec = self.window.watch_store.resume_position(skey)
@@ -1195,7 +1276,8 @@ class EpisodePage(Adw.NavigationPage):
                     cover_url=self.info.cover_url,
                     banner_url=getattr(self.info, "banner_url", None),
                 )
-            self.window.watch_store.set_watched(target, True)
+            entry = self.window.watch_store.set_watched(target, True)
+            self.window.push_jellyfin_watch(entry)
             self.refresh_download_states()
             if self.window.home._loaded_once:
                 self.window.home.refresh_continue_shelf()
@@ -1204,7 +1286,8 @@ class EpisodePage(Adw.NavigationPage):
         ep = self._episode_by_number(param.get_string())
         if ep is not None:
             target = self._watch_target(ep)
-            self.window.watch_store.set_watched(target, False)
+            entry = self.window.watch_store.set_watched(target, False)
+            self.window.push_jellyfin_watch(entry)
             self.refresh_download_states()
             if self.window.home._loaded_once:
                 self.window.home.refresh_continue_shelf()
@@ -1213,7 +1296,9 @@ class EpisodePage(Adw.NavigationPage):
         number = param.get_string()
         ep = self._episode_by_number(number)
         if ep is not None:
-            self.window.manager.enqueue(self.anime, ep)
+            self.window.manager.enqueue(
+                self.anime, ep, backend=self._active_backend
+            )
 
     def _act_delete(self, _action, param):
         number = param.get_string()
@@ -1229,9 +1314,14 @@ class EpisodePage(Adw.NavigationPage):
         return None
 
     def _on_pick(self, _btn):
-        self.window.navview.push(PickerPage(self.window, self.info, self))
+        self.window.navview.push(
+            PickerPage(self.window, self.info, self, backend=self._active_backend)
+        )
 
-    def reload_for_backend(self):
+    def reload_for_backend(self, keep_source=False):
+        if not keep_source:
+            self._active_backend = self.window.backend
+            self._sync_source_dd()
         self.anime = None
         self.download_btn.set_sensitive(False)
         self.download_revealer.set_reveal_child(False)
@@ -1247,18 +1337,20 @@ class EpisodePage(Adw.NavigationPage):
         threading.Thread(target=self._load_chosen, args=(anime,), daemon=True).start()
 
     def _load_chosen(self, anime):
+        backend = self._active_backend
         try:
-            anime = self._resolve_live(anime)
-            episodes = self.window.backend.list_episodes(anime)
+            anime = self._resolve_live(anime, backend=backend)
+            episodes = backend.list_episodes(anime)
         except Exception as e:
             GLib.idle_add(self._on_error, str(e))
             return
-        GLib.idle_add(self._on_loaded, anime, episodes)
+        GLib.idle_add(self._on_loaded, anime, episodes, backend)
 
-    def _resolve_live(self, anime):
+    def _resolve_live(self, anime, backend=None):
+        backend = backend or self._active_backend
         target = norm_title(anime.title)
         try:
-            results = self.window.backend.search(anime.title)
+            results = backend.search(anime.title)
         except Exception:
             return anime
         for r in results:
@@ -1301,7 +1393,7 @@ class EpisodePage(Adw.NavigationPage):
             return
         downloaded = self._downloaded_numbers()
         watch_store = getattr(self.window, "watch_store", None)
-        can_stream = getattr(self.window.backend, "supports_streaming", False)
+        can_stream = getattr(self._active_backend, "supports_streaming", False)
         min_sec = float(self.window.config.resume_min_seconds)
 
         primary_resume = None
@@ -1402,7 +1494,7 @@ class EpisodePage(Adw.NavigationPage):
             elif can_stream and resume_sec >= min_sec:
                 row._play_btn.set_tooltip_text(f"Resume stream from {format_timestamp(resume_sec)}")
             elif can_stream:
-                row._play_btn.set_tooltip_text(f"Stream via {self.window.backend.name}")
+                row._play_btn.set_tooltip_text(f"Stream via {self._active_backend.name}")
 
             menu_state = (is_dl, watched, can_stream)
             if getattr(row, "_menu_state", None) != menu_state:

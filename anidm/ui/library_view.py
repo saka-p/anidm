@@ -267,14 +267,26 @@ class LibraryView(Gtk.Box):
         scrim.set_can_target(False)
         poster.add_overlay(scrim)
 
+        top_left_badges = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        top_left_badges.set_halign(Gtk.Align.START)
+        top_left_badges.set_valign(Gtk.Align.START)
+        top_left_badges.set_margin_top(8)
+        top_left_badges.set_margin_start(8)
+
         new_pill = Gtk.Label()
         new_pill.add_css_class("new-ep-badge")
         new_pill.set_halign(Gtk.Align.START)
-        new_pill.set_valign(Gtk.Align.START)
-        new_pill.set_margin_top(8)
-        new_pill.set_margin_start(8)
         new_pill.set_visible(False)
-        poster.add_overlay(new_pill)
+        top_left_badges.append(new_pill)
+
+        tracked_store = getattr(self.window, "tracked", None)
+        if info is not None and info.anilist_id and tracked_store and tracked_store.is_tracked(info.anilist_id):
+            auto_pill = Gtk.Label(label="Auto")
+            auto_pill.add_css_class("tracked-badge")
+            auto_pill.set_halign(Gtk.Align.START)
+            top_left_badges.append(auto_pill)
+
+        poster.add_overlay(top_left_badges)
         if info is not None and info.anilist_id:
             self._tile_badges[int(info.anilist_id)] = (new_pill, count)
 

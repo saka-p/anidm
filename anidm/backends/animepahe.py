@@ -163,11 +163,19 @@ class AnimepaheBackend(Backend):
         on_proc=None,
         layout="jellyfin",
         audio="jpn",
+        quality="best",
     ):
         cf, ua = self._ensure_clearance()
         write_config(CONFIG_PATH, cf, ua)
+        cmd = [str(SCRIPT), "-s", anime.slug, "-e", str(episode.number)]
+        if isinstance(quality, str) and quality.lower().endswith("p"):
+            res = quality[:-1]
+            if res.isdigit():
+                cmd.extend(["-r", res])
+        if audio == "eng":
+            cmd.extend(["-o", "eng"])
         proc = subprocess.Popen(
-            [str(SCRIPT), "-s", anime.slug, "-e", str(episode.number)],
+            cmd,
             cwd=str(SCRIPT_DIR),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,

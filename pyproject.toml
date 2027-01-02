@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "anidm"
+version = "1.0.0"
+description = "Native GTK4 / libadwaita anime discovery, streaming, and Jellyfin-ready download manager"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+dependencies = [
+    "PyGObject",
+    "curl-cffi",
+    "pycryptodomex",
+    "yt-dlp",
+    "numpy",
+]
+
+[project.scripts]
+anidm = "anidm.gui:main"
+anidm-sync = "anidm.sync:main"
+
+[tool.setuptools.packages.find]
+include = ["anidm*"]
+
+[tool.setuptools.package-data]
+anidm = ["data/*.json", "data/*.css", "data/icons/*.svg", "data/mpv/*.lua"]

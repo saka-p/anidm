@@ -78,5 +78,6 @@ class Backend(ABC):
         on_proc=None,
         layout="jellyfin",
         audio="jpn",
+        quality="best",
     ) -> str:
         """Download one episode into dest_dir. Return the finished file path."""

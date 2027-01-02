@@ -11,14 +11,15 @@ from gi.repository import Adw, GLib, Gtk
 
 
 class PickerPage(Adw.NavigationPage):
-    def __init__(self, window, info, episode_page):
+    def __init__(self, window, info, episode_page, backend=None):
         super().__init__(title="Pick the right anime")
         self.window = window
         self.info = info
         self.episode_page = episode_page
+        self.backend = backend or window.backend
 
         self.entry = Gtk.SearchEntry()
-        self.entry.set_placeholder_text(f"Search {window.backend.name} directly…")
+        self.entry.set_placeholder_text(f"Search {self.backend.name} directly…")
         self.entry.set_text(info.english or info.romaji or "")
         self.entry.connect("activate", self._on_search)
 
@@ -67,7 +68,7 @@ class PickerPage(Adw.NavigationPage):
 
     def _do_search(self, query):
         try:
-            results = self.window.backend.search(query)
+            results = self.backend.search(query)
         except Exception:
             results = []
         GLib.idle_add(self._show, results)

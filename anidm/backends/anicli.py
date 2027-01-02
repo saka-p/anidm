@@ -339,11 +339,19 @@ class AniCliBackend(Backend):
         on_proc=None,
         layout="jellyfin",
         audio="jpn",
+        quality="best",
     ):
         sources = self._resolve_sources(anime, episode, audio=audio)
         final = self.library_path(anime, episode, dest_dir, layout=layout)
         final.parent.mkdir(parents=True, exist_ok=True)
         tmp_out = final.with_suffix(".part.mp4")
+
+        height_cap = None
+        if isinstance(quality, str) and quality.lower().endswith("p"):
+            try:
+                height_cap = int(quality[:-1])
+            except ValueError:
+                height_cap = None
 
         last_error = None
         for src in sources:
@@ -366,6 +374,13 @@ class AniCliBackend(Backend):
                 "-o",
                 str(tmp_out),
             ]
+            if height_cap:
+                cmd.extend(
+                    [
+                        "-f",
+                        f"bestvideo[height<={height_cap}]+bestaudio/best[height<={height_cap}]/best",
+                    ]
+                )
             if src.get("referer"):
                 cmd.extend(["--referer", src["referer"]])
             if src.get("origin"):

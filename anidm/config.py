@@ -13,6 +13,11 @@ VALID_AUDIO = ("jpn", "eng")
 VALID_PLAYER_MODES = ("default", "custom")
 VALID_BACKENDS = ("animepahe", "ani-cli")
 VALID_INTRO_SKIP_MODES = ("prompt", "auto", "off")
+VALID_QUALITIES = ("best", "1080p", "720p", "480p")
+
+MAX_CONCURRENT_MIN = 1
+MAX_CONCURRENT_MAX = 3
+DEFAULT_MAX_CONCURRENT = 1
 
 WATCHED_THRESHOLD_MIN = 50
 WATCHED_THRESHOLD_MAX = 99
@@ -37,6 +42,14 @@ class AppConfig:
     show_continue_on_home: bool = True
     intro_skip_mode: str = "prompt"
     embed_intro_chapters: bool = True
+    quality_default: str = "best"
+    auto_fallback_backend: bool = True
+    max_concurrent_downloads: int = DEFAULT_MAX_CONCURRENT
+    jellyfin_sync_enabled: bool = False
+    jellyfin_url: str = ""
+    jellyfin_api_key: str = ""
+    jellyfin_user_id: str = ""
+    auto_sync_tracked_on_launch: bool = True
 
     def library_path_obj(self) -> Path:
         return Path(self.library_dir).expanduser()
@@ -102,6 +115,52 @@ def _coerce(data):
     if not isinstance(embed_intro_chapters, bool):
         embed_intro_chapters = defaults.embed_intro_chapters
 
+    quality_default = data.get("quality_default", defaults.quality_default)
+    if quality_default not in VALID_QUALITIES:
+        quality_default = defaults.quality_default
+
+    auto_fallback_backend = data.get(
+        "auto_fallback_backend", defaults.auto_fallback_backend
+    )
+    if not isinstance(auto_fallback_backend, bool):
+        auto_fallback_backend = defaults.auto_fallback_backend
+
+    max_concurrent_downloads = data.get(
+        "max_concurrent_downloads", defaults.max_concurrent_downloads
+    )
+    if not isinstance(max_concurrent_downloads, int) or isinstance(
+        max_concurrent_downloads, bool
+    ):
+        max_concurrent_downloads = defaults.max_concurrent_downloads
+    else:
+        max_concurrent_downloads = max(
+            MAX_CONCURRENT_MIN, min(MAX_CONCURRENT_MAX, max_concurrent_downloads)
+        )
+
+    jellyfin_sync_enabled = data.get(
+        "jellyfin_sync_enabled", defaults.jellyfin_sync_enabled
+    )
+    if not isinstance(jellyfin_sync_enabled, bool):
+        jellyfin_sync_enabled = defaults.jellyfin_sync_enabled
+
+    jellyfin_url = data.get("jellyfin_url", defaults.jellyfin_url)
+    if not isinstance(jellyfin_url, str):
+        jellyfin_url = defaults.jellyfin_url
+
+    jellyfin_api_key = data.get("jellyfin_api_key", defaults.jellyfin_api_key)
+    if not isinstance(jellyfin_api_key, str):
+        jellyfin_api_key = defaults.jellyfin_api_key
+
+    jellyfin_user_id = data.get("jellyfin_user_id", defaults.jellyfin_user_id)
+    if not isinstance(jellyfin_user_id, str):
+        jellyfin_user_id = defaults.jellyfin_user_id
+
+    auto_sync_tracked_on_launch = data.get(
+        "auto_sync_tracked_on_launch", defaults.auto_sync_tracked_on_launch
+    )
+    if not isinstance(auto_sync_tracked_on_launch, bool):
+        auto_sync_tracked_on_launch = defaults.auto_sync_tracked_on_launch
+
     watched_threshold = data.get("watched_threshold", defaults.watched_threshold)
     if not isinstance(watched_threshold, int) or isinstance(
         watched_threshold, bool
@@ -138,6 +197,14 @@ def _coerce(data):
         show_continue_on_home=show_continue_on_home,
         intro_skip_mode=intro_skip_mode,
         embed_intro_chapters=embed_intro_chapters,
+        quality_default=quality_default,
+        auto_fallback_backend=auto_fallback_backend,
+        max_concurrent_downloads=max_concurrent_downloads,
+        jellyfin_sync_enabled=jellyfin_sync_enabled,
+        jellyfin_url=jellyfin_url,
+        jellyfin_api_key=jellyfin_api_key,
+        jellyfin_user_id=jellyfin_user_id,
+        auto_sync_tracked_on_launch=auto_sync_tracked_on_launch,
     )
 
 
@@ -177,6 +244,32 @@ def save_config(cfg: AppConfig, path=DEFAULT_CONFIG_PATH) -> None:
     if not isinstance(cfg.embed_intro_chapters, bool):
         raise ValueError(
             f"invalid embed_intro_chapters: {cfg.embed_intro_chapters!r}"
+        )
+    if cfg.quality_default not in VALID_QUALITIES:
+        raise ValueError(f"invalid quality_default: {cfg.quality_default!r}")
+    if not isinstance(cfg.auto_fallback_backend, bool):
+        raise ValueError(
+            f"invalid auto_fallback_backend: {cfg.auto_fallback_backend!r}"
+        )
+    if (
+        not isinstance(cfg.max_concurrent_downloads, int)
+        or isinstance(cfg.max_concurrent_downloads, bool)
+        or not (
+            MAX_CONCURRENT_MIN
+            <= cfg.max_concurrent_downloads
+            <= MAX_CONCURRENT_MAX
+        )
+    ):
+        raise ValueError(
+            f"invalid max_concurrent_downloads: {cfg.max_concurrent_downloads!r}"
+        )
+    if not isinstance(cfg.jellyfin_sync_enabled, bool):
+        raise ValueError(
+            f"invalid jellyfin_sync_enabled: {cfg.jellyfin_sync_enabled!r}"
+        )
+    if not isinstance(cfg.auto_sync_tracked_on_launch, bool):
+        raise ValueError(
+            f"invalid auto_sync_tracked_on_launch: {cfg.auto_sync_tracked_on_launch!r}"
         )
     if (
         not isinstance(cfg.watched_threshold, int)

@@ -92,6 +92,99 @@ class _PhasedBackend:
         return str(Path(dest_dir) / f"{episode.number}.mp4")
 
 
+class _RecordingBackend:
+    def __init__(self):
+        self.calls = []
+        self.lock = threading.Lock()
+
+    def download(
+        self,
+        anime,
+        episode,
+        dest_dir,
+        on_progress=None,
+        on_proc=None,
+        layout="jellyfin",
+        audio="jpn",
+        quality="best",
+    ):
+        with self.lock:
+            self.calls.append(
+                {
+                    "anime": anime,
+                    "episode": episode,
+                    "dest_dir": dest_dir,
+                    "layout": layout,
+                    "audio": audio,
+                    "quality": quality,
+                }
+            )
+        if on_progress:
+            on_progress(100.0, "0", "0")
+        return str(Path(dest_dir) / f"{episode.number}.mp4")
+
+
+class _ConcurrencyBackend:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.active = 0
+        self.max_active = 0
+        self.calls = 0
+        self.two_started = threading.Event()
+        self.release = threading.Event()
+
+    def download(
+        self, anime, episode, dest_dir, on_progress=None, on_proc=None, **kwargs
+    ):
+        with self.lock:
+            self.calls += 1
+            self.active += 1
+            if self.active > self.max_active:
+                self.max_active = self.active
+            if self.active >= 2:
+                self.two_started.set()
+        try:
+            self.release.wait(timeout=3)
+        finally:
+            with self.lock:
+                self.active -= 1
+        return str(Path(dest_dir) / f"{episode.number}.mp4")
+
+
+class _FallbackBackend:
+    def __init__(self):
+        self.search_queries = []
+        self.episodes_calls = []
+        self.downloads = []
+
+    def search(self, query):
+        self.search_queries.append(query)
+        return [
+            Anime(
+                slug="fb-1",
+                title="Test",
+                episodes=2,
+                year=2025,
+                anilist_id=777,
+            )
+        ]
+
+    def list_episodes(self, anime):
+        self.episodes_calls.append(anime.slug)
+        return [
+            Episode(number=1, session="fb-e1", duration="24:00", audio="jpn"),
+            Episode(number=2, session="fb-e2", duration="24:00", audio="jpn"),
+        ]
+
+    def download(
+        self, anime, episode, dest_dir, on_progress=None, on_proc=None, **kwargs
+    ):
+        self.downloads.append((anime.slug, episode.number, kwargs))
+        if on_progress:
+            on_progress(100.0, "0", "0")
+        return str(Path(dest_dir) / f"{episode.number}.mp4")
+
+
 class TestCatalogDownloadsAndCurl(unittest.TestCase):
     def test_parse_index_and_search_ranking(self):
         html_doc = (
@@ -121,7 +214,7 @@ class TestCatalogDownloadsAndCurl(unittest.TestCase):
         self.assertTrue(done_notify.wait(timeout=3))
         self.assertEqual(job.status, Status.DONE)
         self.assertEqual(job.percent, 100.0)
-        self.assertEqual(mgr.status_for(anime, ep), Status.DONE)
+        self.assertEqual(mgr.job_for(anime, ep).status, Status.DONE)
 
         err_notify = threading.Event()
         err_backend = _FakeBackend(fail=True)
@@ -314,6 +407,82 @@ class TestCatalogDownloadsAndCurl(unittest.TestCase):
 
         self.assertTrue(mgr.cancel(queued.id))
         mgr.resume()
+
+    def test_download_manager_passes_quality_audio_and_layout(self):
+        anime = Anime(slug="s1", title="Test", episodes=2, year=2025)
+        ep = Episode(number=1, session="e1", duration="24:00", audio="jpn")
+        backend = _RecordingBackend()
+        mgr = DownloadManager(
+            backend,
+            "/tmp/lib",
+            layout="flat",
+            audio="eng",
+            quality="720p",
+        )
+        job = mgr.enqueue(anime, ep)
+        self.assertTrue(_wait_until(lambda: job.status == Status.DONE))
+        self.assertEqual(len(backend.calls), 1)
+        call = backend.calls[0]
+        self.assertEqual(call["quality"], "720p")
+        self.assertEqual(call["audio"], "eng")
+        self.assertEqual(call["layout"], "flat")
+
+    def test_max_workers_runs_downloads_concurrently(self):
+        anime = Anime(slug="s1", title="Test", episodes=2, year=2025)
+        ep1 = Episode(number=1, session="e1", duration="24:00", audio="jpn")
+        ep2 = Episode(number=2, session="e2", duration="24:00", audio="jpn")
+        backend = _ConcurrencyBackend()
+        mgr = DownloadManager(backend, "/tmp/lib", max_workers=2)
+        jobs = [mgr.enqueue(anime, ep1), mgr.enqueue(anime, ep2)]
+        try:
+            self.assertTrue(backend.two_started.wait(timeout=3))
+            self.assertEqual(backend.max_active, 2)
+        finally:
+            backend.release.set()
+        self.assertTrue(
+            _wait_until(lambda: all(j.status == Status.DONE for j in jobs))
+        )
+        self.assertEqual(backend.max_active, 2)
+        self.assertEqual(backend.calls, 2)
+
+    def test_auto_fallback_backend_downloads_from_fallback(self):
+        anime = Anime(slug="s1", title="Test", episodes=2, year=2025)
+        ep = Episode(number=1, session="e1", duration="24:00", audio="jpn")
+        primary = _FakeBackend(fail=True)
+        fallback = _FallbackBackend()
+        mgr = DownloadManager(
+            primary,
+            "/tmp/lib",
+            fallback_backend=fallback,
+            auto_fallback=True,
+        )
+        job = mgr.enqueue(anime, ep)
+        self.assertTrue(primary.done_event.wait(timeout=3))
+        self.assertTrue(_wait_until(lambda: job.status == Status.DONE))
+        self.assertEqual(len(fallback.downloads), 1)
+        self.assertEqual(fallback.downloads[0][0], "fb-1")
+        self.assertEqual(fallback.downloads[0][1], 1)
+        self.assertEqual(mgr.drain_errors(), [])
+
+    def test_auto_fallback_disabled_keeps_primary_error(self):
+        anime = Anime(slug="s1", title="Test", episodes=2, year=2025)
+        ep = Episode(number=1, session="e1", duration="24:00", audio="jpn")
+        primary = _FakeBackend(fail=True)
+        fallback = _FallbackBackend()
+        mgr = DownloadManager(
+            primary,
+            "/tmp/lib",
+            fallback_backend=fallback,
+            auto_fallback=False,
+        )
+        job = mgr.enqueue(anime, ep)
+        self.assertTrue(primary.done_event.wait(timeout=3))
+        self.assertTrue(_wait_until(lambda: job.status == Status.ERROR))
+        self.assertEqual(fallback.downloads, [])
+        self.assertEqual(fallback.search_queries, [])
+        drained = mgr.drain_errors()
+        self.assertEqual(len(drained), 1)
+        self.assertIn("simulated download error", drained[0].error)
 
 
 if __name__ == "__main__":
