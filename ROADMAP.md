@@ -86,3 +86,13 @@ Goal: Move beyond search-only to browsing anime by genre, popularity, airing sea
 - [x] **6.8 Backend Resilience, Quality & Concurrency:** Added per-page source switcher on `EpisodePage`, automatic backend fallback on match/download failure, preferred quality (`best`/`1080p`/`720p`/`480p`), and 1–3 concurrent download workers.
 - [x] **6.9 Two-Way Jellyfin Watch Sync:** Added `anidm/jellyfin_sync.py` + Preferences setup (Test & Connect, Sync Now, automatic pull on launch/Continue, push on watch updates, and library scan trigger on completed downloads).
 - [x] **6.10 Auto-Download Tracked Shows & `anidm.sync` CLI:** Added `anidm/tracked.py`, `anidm/sync.py` (`--dry-run` & `--print-systemd`), `Auto-Download` toggle on `EpisodePage`, `Auto` badge in Library, and optional on-launch check.
+
+---
+
+## Phase 7: Polish, Integrations & Future Rewrite
+
+- [ ] **7.1 Keyboard Shortcuts & GNOME Polish:** Add standard shortcuts (`Ctrl+F` Search, `Ctrl+,` Preferences, `Alt+Left` / `Escape` Back, `F5` Refresh) and a native `Gtk.ShortcutsWindow` (`Ctrl+?`).
+- [ ] **7.2 One-Click Background Sync Timer in Preferences:** Toggle `~/.config/systemd/user/anidm-sync.timer` directly from Preferences instead of installing systemd units manually.
+- [ ] **7.3 AniList Account Sync (OAuth):** Two-way sync of Watched progress and Plan to Watch bookmarks with the user's AniList account.
+- [ ] **7.4 Release & Arch/CachyOS Packaging:** Tag a `v1.0.0` GitHub release and add an Arch `PKGBUILD` / install script.
+- [ ] **7.5 Separate Rust GPU-Accelerated Rewrite (`anidm-rs`):** Keep the Python/GTK4 build stable while building a next-gen GPU-rendered Rust version (GPUI or Iced) in a separate repo sharing the same `~/.config/ani-dm` and `~/Videos/ani-dm` data formats.
